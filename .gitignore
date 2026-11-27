@@ -24,3 +24,7 @@ dist-ssr
 *.sln
 *.sw?
 .env
+
+
+# Supabase CLI 的本机状态（link 项目后生成，属于本地文件不入库）
+supabase/.temp/
