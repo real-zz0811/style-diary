@@ -111,6 +111,46 @@ update storage.buckets
        allowed_mime_types = array['image/jpeg', 'image/png', 'image/webp']
  where id = 'style-diary';
 
+-- ------------------------------------------------------------
+-- 7. AI 识别调用计数（classify-clothing 函数的成本护栏）
+--    Edge Function 用 service role 读写；RLS 已启用，
+--    前端只能看到自己的计数，改不了（改动来自 service role，绕过 RLS）。
+--    重跑本节不会影响已有数据（幂等）。
+-- ------------------------------------------------------------
+create table if not exists public.ai_usage (
+  user_id  uuid not null references auth.users (id) on delete cascade,
+  day      date not null,
+  calls    integer not null default 0,
+  primary key (user_id, day)
+);
+
+create index if not exists ai_usage_day_idx on public.ai_usage (day);
+
+alter table public.ai_usage enable row level security;
+
+drop policy if exists "ai_usage_own_select" on public.ai_usage;
+create policy "ai_usage_own_select" on public.ai_usage
+  for select to authenticated
+  using (auth.uid() = user_id);
+
+-- 原子自增：并发上传时不会丢计数。
+-- 安全性说明：默认仅 owner/execute 权限给 public 时存在被任意刷的安全问题，
+-- 这里显式收回 public 执行权，只允许 service role（Edge Function）调用。
+create or replace function public.increment_ai_usage(p_user_id uuid, p_day date)
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+begin
+  update public.ai_usage
+     set calls = calls + 1
+   where user_id = p_user_id and day = p_day;
+end;
+$$;
+
+revoke execute on function public.increment_ai_usage(uuid, date) from public, authenticated;
+
 drop policy if exists "style_diary_images_insert" on storage.objects;
 create policy "style_diary_images_insert" on storage.objects
   for insert to authenticated

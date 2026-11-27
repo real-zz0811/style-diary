@@ -1,10 +1,11 @@
-import { useState } from 'react';
-import { Loader2, Plus, Palette } from 'lucide-react';
+import { useRef, useState } from 'react';
+import { Loader2, Plus, Palette, Sparkles } from 'lucide-react';
 import { Modal } from '../components/Modal';
 import { ImageUpload } from '../components/ImageUpload';
 import { useClothingCloud } from '../hooks/useCloudData';
 import { useLongPress } from '../hooks/useLongPress';
 import { generateId } from '../lib/id';
+import { classifyClothing } from '../lib/classifyClothing';
 import {
   accessoryPositionLabels,
   categoryLabels,
@@ -28,11 +29,55 @@ export function WardrobePage() {
   const [formData, setFormData] = useState(createEmptyForm);
   const [uploadError, setUploadError] = useState('');
   const [isSaving, setIsSaving] = useState(false);
+  // AI 识别状态：classifying（识别中）→ done（已预选，可改）；识别失败静默回到 idle
+  const [aiStatus, setAiStatus] = useState<'idle' | 'classifying' | 'done'>('idle');
+  // 识别结果令牌：图片被换掉 / 弹窗被关掉后，过期结果不再回填表单
+  const classifyTokenRef = useRef(0);
 
   // 长按 / 右键删除：先弹确认框，确认后再删记录并清理云端图片
   const [deleteTarget, setDeleteTarget] = useState<Clothing | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState('');
+
+  /**
+   * 图片上传完成后，异步发起 AI 识别（不阻塞用户继续填名称）。
+   * 返回建议时只做「预选 + 预填」：用户随时可点别的分类覆盖，
+   * 识别失败则静默回退纯手动——AI 是加速器，不是必经环节。
+   */
+  const handleImageChange = (url: string) => {
+    setFormData((prev) => ({ ...prev, imageUrl: url }));
+    classifyTokenRef.current++; // 上一张图片的识别结果（若在途）就此作废
+
+    if (!url) {
+      setAiStatus('idle');
+      return;
+    }
+
+    const token = classifyTokenRef.current;
+    setAiStatus('classifying');
+    void classifyClothing(url).then((suggestion) => {
+      if (token !== classifyTokenRef.current) return; // 弹窗已关或图片已换，丢弃
+      if (!suggestion) {
+        setAiStatus('idle');
+        return;
+      }
+      setAiStatus('done');
+      setFormData((prev) => ({
+        ...prev,
+        category: suggestion.category,
+        accessoryPosition: suggestion.accessoryPosition ?? prev.accessoryPosition,
+        // 名称只在用户还没填时才预填，不覆盖已输入的内容
+        name: prev.name.trim() === '' ? suggestion.name : prev.name,
+      }));
+    });
+  };
+
+  const resetForm = () => {
+    classifyTokenRef.current++;
+    setFormData(createEmptyForm());
+    setUploadError('');
+    setAiStatus('idle');
+  };
 
   const handleSave = async () => {
     if (!formData.imageUrl || !formData.name.trim() || isSaving) return;
@@ -54,7 +99,7 @@ export function WardrobePage() {
     try {
       // 先确认写入云端成功，再收起弹窗，避免"看着存上了其实没存上"
       await add(newItem);
-      setFormData(createEmptyForm());
+      resetForm();
       setIsModalOpen(false);
     } catch (err) {
       setUploadError(err instanceof Error ? err.message : '保存失败，请重试');
@@ -65,8 +110,7 @@ export function WardrobePage() {
 
   const handleClose = () => {
     setIsModalOpen(false);
-    setFormData(createEmptyForm());
-    setUploadError('');
+    resetForm();
   };
 
   const handleRequestDelete = (item: Clothing) => {
@@ -147,7 +191,7 @@ export function WardrobePage() {
             </label>
             <ImageUpload
               value={formData.imageUrl}
-              onChange={(url) => setFormData((prev) => ({ ...prev, imageUrl: url }))}
+              onChange={handleImageChange}
               onError={setUploadError}
             />
           </div>
@@ -166,9 +210,21 @@ export function WardrobePage() {
           </div>
 
           <div>
-            <label className="block text-sm font-medium text-[#2C2C2C] mb-2">
-              分类
-            </label>
+            <div className="flex items-center justify-between mb-2">
+              <label className="block text-sm font-medium text-[#2C2C2C]">分类</label>
+              {aiStatus === 'classifying' && (
+                <span className="flex items-center gap-1 text-xs text-[#2C2C2C]/40">
+                  <Loader2 className="w-3 h-3 animate-spin" strokeWidth={2} />
+                  AI 识别中…
+                </span>
+              )}
+              {aiStatus === 'done' && (
+                <span className="flex items-center gap-1 text-xs text-[#2C2C2C]/40">
+                  <Sparkles className="w-3 h-3" strokeWidth={2} />
+                  AI 已识别，点击可修改
+                </span>
+              )}
+            </div>
             <div className="grid grid-cols-4 gap-2">
               {clothingCategoryOrder.map((category) => (
                 <button
