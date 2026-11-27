@@ -133,6 +133,43 @@ VITE_SUPABASE_ANON_KEY=在这里粘贴你的 anon / publishable key
 - **开放注册（本项目当前的选择）** —— 保持 **Allow new users to sign up** 为开启，任何拿到网址的人都能建账号。适合"自己和朋友一起用"的私人小工具：每个账号的数据互相隔离，朋友看不到你的东西；代价是大家**共享**你的免费额度（1GB 存储 / 500MB 数据库）。
 - **只给自己或固定几个人用** —— 等需要的人都注册完，再到 **Authentication → Sign In / Providers → 关掉 "Allow new users to sign up"**。此后没人能注册，但**已有账号照常登录、数据一条不少**；以后想加人再开一次即可。
 
+### 3.6 启用 AI 辅助录入（可选，推荐）
+
+这是「上传衣服照片后自动识别分类和名称」的功能。**不启用也完全不影响产品使用**，录入只是回到纯手动选择。整段流程约 10 分钟。
+
+**它需要花一点钱吗？** 走 DeepSeek 的 API 按次计费，一张图片至多 384 tokens（约几分钱人民币），自己用 + 朋友偶尔用，一个月通常不到一块钱。已内置**每账号每日 50 次**的调用上限（存在数据库里，改不了）。
+
+三步：
+
+1. **拿 DeepSeek API Key**
+   到 DeepSeek 开放平台（https://platform.deepseek.com）注册 → 充值几块钱（或看是否有免费额度）→ **API Keys** 页面创建一个 Key（形如 `sk-xxxxxxxx`），复制保存。Key 只显示一次，关掉页面就找不回了。
+
+2. **把 Key 存进 Supabase（一条命令）**
+   本项目根目录执行（要先装一次 CLI，见 6.4 节的说明，装过就跳过）：
+
+   ```bash
+   npx supabase login        # 只需一次：浏览器里授权你的 Supabase 账号
+   npx supabase secrets set DEEPSEEK_API_KEY=sk-你的key
+   ```
+
+   Key 存在 Edge Function 的服务端 secrets 里，**前端代码和浏览器里永远不会出现它**。
+
+3. **部署函数 + 补一张表**
+
+   ```bash
+   npx supabase functions deploy classify-clothing
+   ```
+
+   然后回到 Supabase 控制台 → **SQL Editor**，把 `supabase/schema.sql` **全文重跑一遍**（脚本可重复执行，本次新增的是第 7 节 `ai_usage` 计数表和自增函数，原有数据不受影响）。
+
+**验证**：`npm run dev` 打开本地 → 登录 → 衣橱添加单品 → 传一张衣服照片 → 分类按钮区域出现「AI 识别中…」，两三秒后变成「AI 已识别，点击可修改」，且分类已预选。如果一直停在「识别中」或没出现任何标记（静默回退了手动），到浏览器控制台看 warning 日志，或检查：
+
+- `npx supabase functions list` 里有没有 `classify-clothing`；
+- secrets 是否 set 成功（命令会有输出）；
+- schema.sql 第 7 节是否执行过（报错会提示 `ai_usage` 不存在）。
+
+**成本护栏**（已内建，不用配置）：函数校验登录态、只识别调用者自己 Storage 目录下的图片、每账号每天最多 50 次。想调整上限，改 `supabase/functions/classify-clothing/index.ts` 顶部的 `DAILY_LIMIT` 后重新 deploy 即可。
+
 ---
 
 ## 四、日常使用
@@ -347,12 +384,15 @@ src/
 ├── lib/
 │   ├── supabase.ts            Supabase 客户端
 │   ├── imageStorage.ts        图片压缩、上传、删除
+│   ├── classifyClothing.ts    AI 识别调用（3.6 节，失败静默回退手动）
 │   ├── migrateLocalData.ts    旧本地数据迁移
 │   ├── authErrors.ts          报错信息中文化
 │   └── id.ts                  记录 id 生成
 └── types/index.ts             数据类型
 
-supabase/schema.sql            数据库建表脚本（第三节 3.4 用）
+supabase/
+├── schema.sql                 数据库建表脚本（第三节 3.4 / 3.6 用）
+└── functions/classify-clothing/ AI 识别函数（3.6 节部署）
 ```
 
 ---

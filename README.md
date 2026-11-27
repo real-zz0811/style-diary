@@ -10,7 +10,7 @@
 
 [🌐 在线体验](https://peppy-starship-0a036b.netlify.app)　·　[📘 配置与维护手册](README-SETUP.md)　·　[🧭 已知取舍与限制](#八已知取舍与限制诚实清单)
 
-`React 18`　`TypeScript`　`Vite`　`Tailwind CSS`　`Supabase · Postgres / Auth / Storage`　`Canvas`　`Netlify`
+`React 18`　`TypeScript`　`Vite`　`Tailwind CSS`　`Supabase · Postgres / Auth / Storage`　`DeepSeek Flash · AI 识别`　`Canvas`　`Netlify`
 
 </div>
 
@@ -47,6 +47,7 @@
 | 模块 | 能力 | 几个刻意的设计 |
 | --- | --- | --- |
 | **衣橱** | 上传单品，分类为 上装 / 下装 / 鞋子 / 配饰（配饰再分上身、下身） | 上传即压缩后上云，数据库只存 URL，不存二进制 |
+| **AI 辅助录入** | 图片上传后自动识别**分类 / 配饰位置 / 建议名称**，一键预选预填 | 只做「建议」不做「裁决」：结果随时可改；识别失败**静默回退手动**，绝不阻断录入 |
 | **搭配工坊** | 3 个主体槽位 + 2 个配饰槽位 → Canvas 合成一张长图 → 保存 | 配饰**绘制在主体图外侧**不遮挡主体；约束「至少 2 件且必须含 1 件主体」；兼容更早的「只有记录没有图」的数据 |
 | **灵感墙** | 双列瀑布流（交替长宽比）+ 文字备注 | 更好地起到审美积累作用 |
 | **账号** | 邮箱密码注册 / 登录，会话持久（关浏览器仍在线） | 开放注册：拿到网址的人自助开通，**账号之间数据硬隔离** |
@@ -136,12 +137,28 @@ const JPEG_QUALITY = 0.85;    // 体积与画质的甜点位
 
 修复之后，我把「**必须用无痕窗口 / 手机流量打开自检**」写进了上线检查清单，与其它三项并列。同样的教训还有一条：**更新线上时不要再去拖一次 `dist` 文件夹**（那会新建站点、得到新网址，老网址原地不动，极容易误判成"已更新"）。
 
+### 8. AI 辅助录入：把「分类和命名」从手动变成一键确认
+
+录入是衣橱的第一道门槛：拍完照还要选分类、起名字，两步都偏琐碎。现在上传完成后，系统自动调用 DeepSeek 视觉模型识别**分类 / 配饰位置 / 建议名称**，直接预选预填，用户看一眼、不对就点一下——录入只剩「拍照 → 确认」。
+
+这个功能的设计信条是「**AI 是加速器，不是必经环节**」，三层落实：
+
+1. **密钥不出服务端**。视觉模型的 API Key 存在 Supabase Edge Function 的 secrets 里，前端永远拿不到。与第 1 条亮点一脉相承：边界在服务端，不在密钥。
+2. **只建议，不裁决**。识别结果只是预选：分类按钮、名称输入框随时可改，界面用一个小标记提示「AI 已识别，点击可修改」，不弹任何打断式的确认框。图片被换掉或弹窗被关闭时，在途的识别结果会被令牌（token）作废，不会串到新数据上。
+3. **失败即静默降级**。模型超时、服务不可用、函数未部署、密钥未配置——所有失败形态统一回退到纯手动选择，**录入流程永远不会因为 AI 挂了而挂了**。
+
+外加一道成本护栏：函数会验证登录态、确认图片属于调用者自己的 Storage 目录（防止被当作免费识图代理），并用 `ai_usage` 表做**每账号每日 50 次**的调用上限，计数由 service role 写入、前端不可篡改。
+
 ## 五、架构
 
 ```
 浏览器（React SPA · 移动端优先）
    │
    ├── 认证 ──► Supabase Auth（邮箱 + 密码，会话持久化）
+   │
+   ├── AI 识别 ─► Edge Function classify-clothing（持有 DeepSeek 密钥）
+   │              校验登录态 + 图片归属 + 每日限额（ai_usage 表）
+   │              失败静默降级 → 前端回退手动选择
    │
    ├── 数据 ──► Postgres × 3 表
    │              clothing / outfits / inspirations
@@ -175,6 +192,8 @@ npm run dev          # 启动，浏览器打开 http://localhost:5173/
    ```
 
 2. 打开 Supabase 控制台 → SQL Editor → 把 **`supabase/schema.sql`** 全文粘贴执行一次（脚本可重复执行，不会重复建表）。
+
+3. （可选，推荐）启用 **AI 辅助录入**：需要注册 DeepSeek 开放平台拿一个 API Key，两三条命令完成部署——详细步骤见 [配置与维护手册 3.6 节](README-SETUP.md)。不配置也不影响使用，录入回到纯手动选择。
 
 其他常用命令：
 
@@ -211,6 +230,7 @@ powershell -ExecutionPolicy Bypass -File .\update-online.ps1
 | **图片桶是 public** | 有意的取舍：省掉签名 URL 的复杂度与流量开销。缓解方式是文件名含随机串、目录不可列举。风险面是「拿到完整图片链接的人能看图」，若面向更大规模会换成 **private bucket + 签名 URL** |
 | **忘记密码没有自助入口** | 界面未提供找回入口。出路：配自定义 SMTP 后启用重置邮件，或用管理接口改密码。这也是我下一步最想补的缺口 |
 | **免费额度是共享的** | 所有注册账号共享 1GB 存储 / 500MB 数据库；已用「压缩 + 桶级护栏」把风险控制在可接受范围 |
+| **AI 识别按次计费** | 走 DeepSeek API（单张图片至多 384 tokens，按次约几分钱）；已用「登录校验 + 图片归属校验 + 每账号每日 50 次」三层护栏控制。函数未部署 / 密钥未配置时功能自动缺席，产品照常可用 |
 | **读取是一次性全量** | 现在是一次 `select *` 拉全量并按时间倒序。数据量小的时候最简单；规模上来后应先做分页 + 索引优化 |
 | **没有自动化测试** | 目前靠 `tsc --noEmit`（0 错误）+ 手工验收。优先想补的是 **RLS 越权用例**（用 A 账号读写 B 的数据必须失败），因为它验证的是安全边界 |
 | **免费域名与休眠** | `*.netlify.app` 在部分地区可能偏慢或受干扰；免费项目长期无访问会被暂停（数据不丢，控制台唤醒即可） |
@@ -237,13 +257,16 @@ src/
 ├── lib/
 │   ├── supabase.ts              Supabase 客户端
 │   ├── imageStorage.ts          图片压缩、上传、删除
+│   ├── classifyClothing.ts      AI 识别调用（超时兜底 / 失败静默降级）
 │   ├── migrateLocalData.ts      旧本地数据迁移
 │   ├── authErrors.ts            报错信息中文化
 │   └── id.ts                    记录 id 生成
 ├── constants/categories.ts      分类与槽位定义
 └── types/index.ts               数据类型
 
-supabase/schema.sql              建表 + RLS + 存储桶策略（可重复执行）
+supabase/
+├── schema.sql                   建表 + RLS + 存储桶策略 + AI 限额表（可重复执行）
+└── functions/classify-clothing/ Edge Function：AI 识别（密钥与限流都在服务端）
 docs/screenshots/                首屏截图
 public/                          站点图标与社交预览图（favicon.svg / og-cover.png）
 README-SETUP.md                  配置与维护手册（370 行）
@@ -264,6 +287,7 @@ update-online.ps1                一条命令更新线上版本
 - **Stack**: React 18 · TypeScript · Vite · Tailwind CSS · Supabase (Postgres / Auth / Storage) · Canvas · Netlify — running at **zero cost**.
 - **Multi-account isolation** is enforced at the database (RLS `auth.uid() = user_id` + per-user storage folders), not by hiding keys — which is what makes self-service sign-up safe.
 - **Image pipeline**: everything is downscaled to a 1600px long edge / JPEG q0.85 (>90% smaller), with a 5MB + image-only guardrail on the bucket, keeping the free 1GB tier sufficient (~3,000 photos).
+- **AI-assisted input**: on upload, a DeepSeek vision model (called via a Supabase Edge Function that keeps the API key server-side) suggests category / accessory position / item name, pre-filling the form. It only suggests — never decides; any failure degrades silently to manual selection. Guardrails: auth check, own-storage-folder check, 50 calls/user/day cap.
 - **Ship & operate**: one command builds and publishes to production in ~25s, never corrupting the live version on failure; deploys are rollback-able; a 370-line manual lets a non-technical user configure and maintain it.
 
 > Personal project — no license attached yet; the code is shared for reference and portfolio purposes.
