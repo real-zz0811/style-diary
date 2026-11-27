@@ -144,11 +144,22 @@ VITE_SUPABASE_ANON_KEY=在这里粘贴你的 anon / publishable key
 1. **拿 DeepSeek API Key**
    到 DeepSeek 开放平台（https://platform.deepseek.com）注册 → 充值几块钱（或看是否有免费额度）→ **API Keys** 页面创建一个 Key（形如 `sk-xxxxxxxx`），复制保存。Key 只显示一次，关掉页面就找不回了。
 
-2. **把 Key 存进 Supabase（一条命令）**
+2. **把 Key 存进 Supabase（两条命令）**
    本项目根目录执行（要先装一次 CLI，见 6.4 节的说明，装过就跳过）：
 
    ```bash
    npx supabase login        # 只需一次：浏览器里授权你的 Supabase 账号
+   ```
+
+   然后**把本地项目关联到你的 Supabase 项目**（同样只需一次；项目 ID 就是控制台网址里 `project/` 后面那串字符）：
+
+   ```bash
+   npx supabase link --project-ref xxxxxxxxxxxxxx
+   ```
+
+   最后存入密钥：
+
+   ```bash
    npx supabase secrets set DEEPSEEK_API_KEY=sk-你的key
    ```
 
