@@ -147,7 +147,10 @@ Deno.serve(async (req) => {
               {
                 type: 'text',
                 text: [
-                  '这张图片是一件穿搭单品。请判断它的类别并命名。',
+                  '这张图片里是一件穿搭单品。请判断它的类别并命名。',
+                  '',
+                  '注意：图片可能包含包装盒、吊牌、包装纸，或手机截图的界面元素',
+                  '（点赞/评论图标等）——这些都不是单品本身，只关注真正的穿戴物。',
                   '',
                   '类别只能是以下四个之一：',
                   '- top：上装（T恤、衬衫、外套、毛衣、连衣裙等上半身衣物）',
@@ -169,7 +172,10 @@ Deno.serve(async (req) => {
         ],
         response_format: { type: 'json_object' },
         temperature: 0,
-        max_tokens: 200,
+        // deepseek-flash 是推理模型：先「思考」再作答，思考也计入输出 token。
+        // 上限给太小时会「光思考就把额度花完、正式答案一个字没输出」，
+        // 触发解析失败。实测一次分类约消耗 100~200 tokens（含思考），2000 留足余量。
+        max_tokens: 2000,
       }),
     });
 
@@ -181,7 +187,13 @@ Deno.serve(async (req) => {
 
     const completion = await response.json();
     const content: string = completion?.choices?.[0]?.message?.content ?? '';
-    result = parseModelOutput(content);
+    const parsed = parseModelOutput(content);
+    if (!parsed) {
+      // 模型没给出有效答案（如输出被截断）：明确失败，让前端回退手动选择
+      console.warn('模型输出无法解析为有效分类：', content.slice(0, 200));
+      return json(502, { error: '识别结果无效，请手动选择分类' });
+    }
+    result = parsed;
   } catch (err) {
     if (err instanceof DOMException && err.name === 'AbortError') {
       return json(504, { error: '识别超时，请手动选择分类' });
@@ -199,14 +211,24 @@ Deno.serve(async (req) => {
 function parseModelOutput(content: string): ClassifyResult {
   const cleaned = content.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '');
   const match = cleaned.match(/\{[\s\S]*\}/);
-  const parsed = match ? JSON.parse(match[0]) : {};
 
-  const category = ['top', 'bottom', 'shoe', 'accessory'].includes(parsed.category)
-    ? parsed.category
-    : 'top';
+  // 解析失败时返回 null（而不是默认成某个分类）：
+  // 「没有建议」让用户手动选，远好于「给一个错的建议还带着 AI 的光环」。
+  if (!match) return null as unknown as ClassifyResult;
+  let parsed: Record<string, unknown>;
+  try {
+    parsed = JSON.parse(match[0]);
+  } catch {
+    return null as unknown as ClassifyResult;
+  }
+
+  if (!['top', 'bottom', 'shoe', 'accessory'].includes(parsed.category as string)) {
+    return null as unknown as ClassifyResult;
+  }
+  const category = parsed.category as ClassifyResult['category'];
   const accessoryPosition =
-    category === 'accessory' && ['upper', 'lower'].includes(parsed.accessoryPosition)
-      ? parsed.accessoryPosition
+    category === 'accessory' && ['upper', 'lower'].includes(parsed.accessoryPosition as string)
+      ? (parsed.accessoryPosition as 'upper' | 'lower')
       : null;
   const name =
     typeof parsed.name === 'string' && parsed.name.trim() !== '' ? parsed.name.trim() : '';
