@@ -20,7 +20,10 @@ import type { PaletteColor } from '../types';
  * 质感纪律（莫兰迪化，防止出现 Office 色卡式的「土」）：
  *   1. 色相不动 —— 颜色身份不变，色名搜索不受影响；
  *   2. 饱和度封顶 50% —— 荧光绿压成苔绿，正红压成砖红；
- *   3. 明度压进 30%~75% 的「面料带」—— 纯黑变深灰、刺眼白变米白。
+ *   3. 明度压进 30%~75% 的「面料带」—— 纯黑变深灰、刺眼白变米白；
+ *   4. 黑白豁免（v2.1，用户实测反馈）：黑白是穿搭的锚色，压灰反而失真
+ *     —— 黑保留真实深度（仅防死黑 #000），白用固定柔白（比卡片米白
+ *     底 #F5F0E8 更亮一档、不到刺眼纯白）。
  * ------------------------------------------------------------------ */
 
 const SAMPLE_SIZE = 64; // 缩略采样尺寸：64x64，取背景指纹和聚类都更稳
@@ -38,6 +41,11 @@ const NEUTRAL_SATURATION = 0.09; // 低于此饱和度按黑白灰系命名
 const MAX_SATURATION = 0.5;
 const MIN_LIGHTNESS = 0.3;
 const MAX_LIGHTNESS = 0.75;
+/** 白色色段专用：比卡片米白底（#F5F0E8）更亮一档的柔白 */
+const WHITE_SWATCH = '#FAF7F0';
+/** 黑色豁免区间：保留真实深黑，仅防死黑（明度 8%~26%） */
+const BLACK_LIGHTNESS_MIN = 0.08;
+const BLACK_LIGHTNESS_MAX = 0.26;
 
 type Bucket = { count: number; rSum: number; gSum: number; bSum: number };
 
@@ -65,8 +73,8 @@ function addPixelToBucket(
 export const colorChipOrder = ['黑', '白', '灰', '米', '驼', '棕', '红', '粉', '黄', '绿', '蓝', '紫'] as const;
 
 export const colorChipHex: Record<(typeof colorChipOrder)[number], string> = {
-  黑: '#4A4642',
-  白: '#E8E4DC',
+  黑: '#2B2B30',
+  白: '#FAF7F0',
   灰: '#9A9793',
   米: '#E6DCC8',
   驼: '#C8A882',
@@ -303,15 +311,24 @@ export async function extractPalette(imageUrl: string): Promise<PaletteColor[] |
     const totalRatio = chosen.reduce((sum, c) => sum + c.ratio, 0);
     return chosen.map((c) => {
       const [h, s, l] = rgbToHsl(c.r, c.g, c.b);
-      // 莫兰迪纪律：色相不动，压饱和度、收明度
+      // 饱和度封顶对所有颜色生效；色名用「原始明度」判定（黑白不再被压进面料带）
       const s2 = Math.min(s, MAX_SATURATION);
+      const name = colorNameOf(h, s2, l);
+
+      // 黑白豁免：黑白是穿搭的锚色，被莫兰迪压灰反而失真
+      if (name === '白') {
+        return { hex: WHITE_SWATCH, name, ratio: c.ratio / totalRatio };
+      }
+      if (name === '黑') {
+        const l2 = Math.min(Math.max(l, BLACK_LIGHTNESS_MIN), BLACK_LIGHTNESS_MAX);
+        const [r2, g2, b2] = hslToRgb(h, s2, l2);
+        return { hex: toHex(r2, g2, b2), name, ratio: c.ratio / totalRatio };
+      }
+
+      // 其余颜色照走莫兰迪纪律：压饱和度、收明度
       const l2 = Math.min(Math.max(l, MIN_LIGHTNESS), MAX_LIGHTNESS);
       const [r2, g2, b2] = hslToRgb(h, s2, l2);
-      return {
-        hex: toHex(r2, g2, b2),
-        name: colorNameOf(h, s2, l2),
-        ratio: c.ratio / totalRatio,
-      };
+      return { hex: toHex(r2, g2, b2), name, ratio: c.ratio / totalRatio };
     });
   } catch {
     // 加载失败 / canvas 被污染 / 解码异常 —— 一律静默，不给错误建议
