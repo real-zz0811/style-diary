@@ -1,8 +1,8 @@
-import { useRef, useState } from 'react';
-import { Loader2, Plus, Palette, Sparkles } from 'lucide-react';
+import { useMemo, useRef, useState } from 'react';
+import { Loader2, Plus, Palette, Sparkles, Search, X } from 'lucide-react';
 import { Modal } from '../components/Modal';
 import { ImageUpload } from '../components/ImageUpload';
-import { useClothingCloud } from '../hooks/useCloudData';
+import { useClothingCloud, useOutfitsCloud } from '../hooks/useCloudData';
 import { useLongPress } from '../hooks/useLongPress';
 import { generateId } from '../lib/id';
 import { classifyClothing } from '../lib/classifyClothing';
@@ -12,7 +12,7 @@ import {
   clothingCategoryOrder,
   getClothingLabel,
 } from '../constants/categories';
-import type { AccessoryPosition, Clothing, ClothingCategory } from '../types';
+import type { AccessoryPosition, Clothing, ClothingCategory, Outfit } from '../types';
 
 const accessoryPositionOrder: AccessoryPosition[] = ['upper', 'lower'];
 
@@ -25,6 +25,7 @@ const createEmptyForm = () => ({
 
 export function WardrobePage() {
   const { items: clothing, isLoading, error, add, remove } = useClothingCloud();
+  const { items: outfits } = useOutfitsCloud();
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [formData, setFormData] = useState(createEmptyForm);
   const [uploadError, setUploadError] = useState('');
@@ -33,6 +34,11 @@ export function WardrobePage() {
   const [aiStatus, setAiStatus] = useState<'idle' | 'classifying' | 'done'>('idle');
   // 识别结果令牌：图片被换掉 / 弹窗被关掉后，过期结果不再回填表单
   const classifyTokenRef = useRef(0);
+
+  // 搜索：名称 / 分类 / 佩戴位置命中即召回；同时借道召回含命中单品的搭配长图
+  const [searchText, setSearchText] = useState('');
+  // 搭配长图放大预览（与搭配工坊页同一交互：点击看大图，点击遮罩关闭）
+  const [lightboxImage, setLightboxImage] = useState<string | null>(null);
 
   // 长按 / 右键删除：先弹确认框，确认后再删记录并清理云端图片
   const [deleteTarget, setDeleteTarget] = useState<Clothing | null>(null);
@@ -140,6 +146,45 @@ export function WardrobePage() {
     }
   };
 
+  /* ---------------- 搜索逻辑（数据全在内存，即时过滤） ---------------- */
+
+  const query = searchText.trim().toLowerCase();
+
+  // 单品命中：名称 / 分类中文名 / 佩戴位置中文名（「鞋」「配饰」都能搜到）
+  const itemMatches = (item: Clothing): boolean => {
+    if (!query) return false;
+    if (item.name.toLowerCase().includes(query)) return true;
+    if (categoryLabels[item.category].includes(query)) return true;
+    if (item.category === 'accessory') {
+      const position = item.accessoryPosition ?? 'upper';
+      if (accessoryPositionLabels[position].includes(query)) return true;
+    }
+    return false;
+  };
+
+  const filteredClothing = query ? clothing.filter(itemMatches) : clothing;
+
+  // 借道搜索：搭配自己没有文字字段，任一成员单品的名称/分类命中即召回该搭配长图
+  const clothingById = useMemo(() => new Map(clothing.map((item) => [item.id, item])), [clothing]);
+  const memberIds = (outfit: Outfit): string[] =>
+    [outfit.topId, outfit.bottomId, outfit.shoeId, outfit.accessoryUpperId, outfit.accessoryLowerId].filter(
+      (id): id is string => Boolean(id)
+    );
+  const relatedOutfits = query
+    ? outfits.filter(
+        (outfit) =>
+          outfit.compositeImageUrl &&
+          memberIds(outfit).some((id) => {
+            const member = clothingById.get(id);
+            return member ? itemMatches(member) : false;
+          })
+      )
+    : [];
+
+  const hasNoResults = query !== '' && filteredClothing.length === 0 && relatedOutfits.length === 0;
+
+  /* ---------------- 渲染 ---------------- */
+
   return (
     <div className="min-h-full">
       <div className="px-6 py-5 flex items-center justify-between">
@@ -176,10 +221,124 @@ export function WardrobePage() {
           </p>
         </div>
       ) : (
-        <div className="px-4 pb-6 grid grid-cols-2 gap-3">
-          {clothing.map((item) => (
-            <ClothingCard key={item.id} item={item} onRequestDelete={handleRequestDelete} />
-          ))}
+        <>
+          {/* 搜索框：输入即过滤（数据全在内存，无需防抖） */}
+          <div className="px-4 mb-4">
+            <div className="relative">
+              <Search
+                className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-[#2C2C2C]/35"
+                strokeWidth={1.5}
+              />
+              <input
+                type="text"
+                value={searchText}
+                onChange={(e) => setSearchText(e.target.value)}
+                placeholder="搜索单品名称、分类，如「西装」「鞋」"
+                className="w-full pl-10 pr-10 py-2.5 rounded-full border border-[#2C2C2C]/10 bg-transparent text-sm text-[#2C2C2C] placeholder:text-[#2C2C2C]/30 focus:outline-none focus:border-[#2C2C2C]/30"
+              />
+              {searchText && (
+                <button
+                  type="button"
+                  onClick={() => setSearchText('')}
+                  className="absolute right-3 top-1/2 -translate-y-1/2 w-6 h-6 rounded-full flex items-center justify-center hover:bg-[#F5F0E8]"
+                >
+                  <X className="w-3.5 h-3.5 text-[#2C2C2C]/50" strokeWidth={2} />
+                </button>
+              )}
+            </div>
+          </div>
+
+          {hasNoResults ? (
+            <div className="px-8 py-16 text-center">
+              <p className="text-sm text-[#2C2C2C]/50 leading-relaxed">
+                没有找到「{searchText.trim()}」相关的单品或搭配
+              </p>
+              <button
+                type="button"
+                onClick={() => setSearchText('')}
+                className="mt-4 px-5 py-2.5 rounded-full border border-[#2C2C2C]/20 text-sm text-[#2C2C2C]/70 hover:border-[#2C2C2C]/40 transition-colors"
+              >
+                清空搜索
+              </button>
+            </div>
+          ) : query === '' ? (
+            <div className="px-4 pb-6 grid grid-cols-2 gap-3">
+              {clothing.map((item) => (
+                <ClothingCard key={item.id} item={item} onRequestDelete={handleRequestDelete} />
+              ))}
+            </div>
+          ) : (
+            <>
+              {/* 搜索结果 · 单品 */}
+              <div className="px-4 pb-6">
+                <h3 className="text-sm font-medium text-[#2C2C2C] mb-3">
+                  单品 · {filteredClothing.length}
+                </h3>
+                {filteredClothing.length > 0 ? (
+                  <div className="grid grid-cols-2 gap-3">
+                    {filteredClothing.map((item) => (
+                      <ClothingCard
+                        key={item.id}
+                        item={item}
+                        onRequestDelete={handleRequestDelete}
+                      />
+                    ))}
+                  </div>
+                ) : (
+                  <p className="text-sm text-[#2C2C2C]/40 leading-relaxed">
+                    没有匹配的单品，看看下面包含相关单品的搭配
+                  </p>
+                )}
+              </div>
+
+              {/* 搜索结果 · 相关搭配（借道成员单品命中） */}
+              {relatedOutfits.length > 0 && (
+                <div className="px-4 pb-6">
+                  <h3 className="text-sm font-medium text-[#2C2C2C] mb-3">
+                    相关搭配 · {relatedOutfits.length}
+                  </h3>
+                  <div className="grid grid-cols-3 gap-3">
+                    {relatedOutfits.map((outfit) => (
+                      <button
+                        key={outfit.id}
+                        type="button"
+                        onClick={() => setLightboxImage(outfit.compositeImageUrl!)}
+                        className="aspect-square rounded-xl overflow-hidden bg-[#F5F0E8] hover:ring-2 ring-[#2C2C2C]/30 transition-all"
+                      >
+                        <img
+                          src={outfit.compositeImageUrl}
+                          alt="搭配长图"
+                          draggable={false}
+                          className="w-full h-full object-cover"
+                        />
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </>
+          )}
+        </>
+      )}
+
+      {/* 搭配长图放大预览（与搭配工坊页同一交互） */}
+      {lightboxImage && (
+        <div
+          className="fixed inset-0 z-50 bg-black/90 flex items-center justify-center p-6"
+          onClick={() => setLightboxImage(null)}
+        >
+          <button
+            className="absolute top-6 right-6 w-10 h-10 rounded-full bg-white/10 flex items-center justify-center"
+            onClick={() => setLightboxImage(null)}
+          >
+            <X className="w-5 h-5 text-white" strokeWidth={1.5} />
+          </button>
+          <img
+            src={lightboxImage}
+            alt="搭配详情"
+            className="max-w-full max-h-full rounded-lg shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          />
         </div>
       )}
 
@@ -348,7 +507,13 @@ function ClothingCard({
         />
       </div>
       <div className="px-3 py-2.5">
-        <span className="text-xs text-[#2C2C2C]/60">{getClothingLabel(item)}</span>
+        <p
+          className="text-sm text-[#2C2C2C] font-medium leading-snug line-clamp-1"
+          title={item.name}
+        >
+          {item.name}
+        </p>
+        <p className="mt-0.5 text-xs text-[#2C2C2C]/50">{getClothingLabel(item)}</p>
       </div>
     </div>
   );

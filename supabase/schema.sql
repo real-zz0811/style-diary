@@ -49,8 +49,15 @@ create table if not exists public.inspirations (
   user_id    uuid not null references auth.users (id) on delete cascade,
   image_url  text not null,
   note       text not null default '',
+  -- 主色调色板（[{hex,name,ratio}]）：前端 canvas 从图片像素提取后写入，
+  -- 用于卡片底部色条展示与颜色搜索。老数据为 null，由前端懒补齐回填。
+  palette    jsonb,
   created_at timestamptz not null default now()
 );
+
+-- 老库迁移：已有表补加色板列（幂等，可安全重复执行）。
+-- 重新执行本文件时新库走 create table、老库走这一行，两边结构一致。
+alter table public.inspirations add column if not exists palette jsonb;
 
 
 -- ------------------------------------------------------------

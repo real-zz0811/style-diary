@@ -30,4 +30,19 @@ export interface Inspiration {
   imageUrl: string;
   note: string;
   createdAt: string;
+  /**
+   * 图片主色调（3~4 个色段），录入时由浏览器 canvas 从像素中提取。
+   * 提取失败（跨域/解码异常等）为 undefined，界面静默降级为不显示色条。
+   */
+  palette?: PaletteColor[];
+}
+
+/** 灵感卡片底部「主色条」里的一个色段 */
+export interface PaletteColor {
+  /** 规范化后的色值（#RRGGBB），已做莫兰迪纪律处理（饱和度封顶、明度收窄） */
+  hex: string;
+  /** 中文颜色名（黑/白/灰/米/驼/棕/红/粉/黄/绿/蓝/紫），搜索关键词 */
+  name: string;
+  /** 该颜色在图中的占比（0~1），决定色段宽度 */
+  ratio: number;
 }

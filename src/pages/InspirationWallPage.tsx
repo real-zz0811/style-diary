@@ -1,11 +1,12 @@
-import { useState } from 'react';
-import { Loader2, Plus, Sparkles } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { Loader2, Plus, Sparkles, Search, X } from 'lucide-react';
 import { Modal } from '../components/Modal';
 import { ImageUpload } from '../components/ImageUpload';
 import { useInspirationsCloud } from '../hooks/useCloudData';
 import { useLongPress } from '../hooks/useLongPress';
 import { generateId } from '../lib/id';
-import type { Inspiration } from '../types';
+import { colorChipHex, colorChipOrder, extractPalette } from '../lib/palette';
+import type { Inspiration, PaletteColor } from '../types';
 
 export function InspirationWallPage() {
   const {
@@ -14,6 +15,7 @@ export function InspirationWallPage() {
     error: loadError,
     add,
     remove,
+    update,
   } = useInspirationsCloud();
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [formData, setFormData] = useState({
@@ -23,24 +25,58 @@ export function InspirationWallPage() {
   const [saveError, setSaveError] = useState('');
   const [isSaving, setIsSaving] = useState(false);
 
+  // 搜索：文字（备注 + 色名）与色点快捷筛选共同起效
+  const [searchText, setSearchText] = useState('');
+  const [activeColor, setActiveColor] = useState<string | null>(null);
+
+  // 老数据懒补齐的去重记录：每张图每个会话只试一次，避免失败循环
+  const backfillTriedRef = useRef<Set<string>>(new Set());
+
   // 长按 / 右键删除：先弹确认框，确认后再删记录并清理云端图片
   const [deleteTarget, setDeleteTarget] = useState<Inspiration | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState('');
 
+  /**
+   * 老数据懒补齐：AI 色板功能上线前的灵感图没有 palette 字段。
+   * 图片本来就会在网格里加载，这里复用浏览器缓存做一次取色并写回云端，
+   * 下次加载就是结构化数据了。每张图每个会话只试一次；失败静默，
+   * 下次进入页面还有机会 —— 与项目「失败不打扰用户」的一贯哲学一致。
+   */
+  useEffect(() => {
+    if (isLoading) return;
+
+    const pending = inspirations.filter(
+      (item) => !item.palette && !backfillTriedRef.current.has(item.id)
+    );
+    if (pending.length === 0) return;
+
+    for (const item of pending) {
+      backfillTriedRef.current.add(item.id);
+      void extractPalette(item.imageUrl).then((palette) => {
+        if (palette) void update(item.id, { palette });
+      });
+    }
+  }, [inspirations, isLoading, update]);
+
   const handleSave = async () => {
     if (!formData.imageUrl || isSaving) return;
-
-    const newItem: Inspiration = {
-      id: generateId(),
-      imageUrl: formData.imageUrl,
-      note: formData.note.trim(),
-      createdAt: new Date().toISOString(),
-    };
 
     setIsSaving(true);
     setSaveError('');
     try {
+      // 保存前从图片像素提取主色调（约几十毫秒）。
+      // 提取失败静默入库（不带色板）—— 列表渲染后懒补齐还有机会补上。
+      const palette = await extractPalette(formData.imageUrl);
+
+      const newItem: Inspiration = {
+        id: generateId(),
+        imageUrl: formData.imageUrl,
+        note: formData.note.trim(),
+        createdAt: new Date().toISOString(),
+        ...(palette ? { palette } : {}),
+      };
+
       // 先确认写入云端成功，再收起弹窗
       await add(newItem);
       setFormData({ imageUrl: '', note: '' });
@@ -85,10 +121,30 @@ export function InspirationWallPage() {
     }
   };
 
+  const clearFilters = () => {
+    setSearchText('');
+    setActiveColor(null);
+  };
+
+  // 搜索匹配：命中备注文字，或命中任一色段的名字（「粉」↔「粉色」双向包含）
+  const query = searchText.trim().toLowerCase();
+  const matchesText = (item: Inspiration): boolean => {
+    if (!query) return true;
+    if (item.note.toLowerCase().includes(query)) return true;
+    return (item.palette ?? []).some(
+      (color) => color.name.includes(query) || query.includes(color.name)
+    );
+  };
+  const matchesChip = (item: Inspiration): boolean =>
+    !activeColor || (item.palette ?? []).some((color) => color.name === activeColor);
+
+  const filtered = inspirations.filter((item) => matchesText(item) && matchesChip(item));
+  const hasFilter = query !== '' || activeColor !== null;
+
   // Split into two columns for masonry layout
   const leftColumn: Inspiration[] = [];
   const rightColumn: Inspiration[] = [];
-  inspirations.forEach((item, index) => {
+  filtered.forEach((item, index) => {
     if (index % 2 === 0) leftColumn.push(item);
     else rightColumn.push(item);
   });
@@ -129,30 +185,111 @@ export function InspirationWallPage() {
           </p>
         </div>
       ) : (
-        <div className="px-4 pb-6 flex gap-3">
-          {/* Left Column */}
-          <div className="flex-1 flex flex-col gap-3">
-            {leftColumn.map((item, idx) => (
-              <InspirationCard
-                key={item.id}
-                item={item}
-                index={idx * 2}
-                onRequestDelete={handleRequestDelete}
+        <>
+          {/* 搜索框 + 色点快捷筛选：不打字也能按颜色筛，手机友好 */}
+          <div className="px-4 mb-4">
+            <div className="relative">
+              <Search
+                className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-[#2C2C2C]/35"
+                strokeWidth={1.5}
               />
-            ))}
-          </div>
-          {/* Right Column */}
-          <div className="flex-1 flex flex-col gap-3">
-            {rightColumn.map((item, idx) => (
-              <InspirationCard
-                key={item.id}
-                item={item}
-                index={idx * 2 + 1}
-                onRequestDelete={handleRequestDelete}
+              <input
+                type="text"
+                value={searchText}
+                onChange={(e) => setSearchText(e.target.value)}
+                placeholder="搜索备注或颜色，如「粉」「驼」"
+                className="w-full pl-10 pr-10 py-2.5 rounded-full border border-[#2C2C2C]/10 bg-transparent text-sm text-[#2C2C2C] placeholder:text-[#2C2C2C]/30 focus:outline-none focus:border-[#2C2C2C]/30"
               />
-            ))}
+              {searchText && (
+                <button
+                  type="button"
+                  onClick={() => setSearchText('')}
+                  className="absolute right-3 top-1/2 -translate-y-1/2 w-6 h-6 rounded-full flex items-center justify-center hover:bg-[#F5F0E8]"
+                >
+                  <X className="w-3.5 h-3.5 text-[#2C2C2C]/50" strokeWidth={2} />
+                </button>
+              )}
+            </div>
+
+            <div className="mt-3 flex gap-2 overflow-x-auto pb-1">
+              <button
+                type="button"
+                onClick={() => setActiveColor(null)}
+                className={`px-3.5 py-1.5 rounded-full border text-xs whitespace-nowrap transition-all ${
+                  activeColor === null
+                    ? 'border-[#2C2C2C] bg-[#2C2C2C] text-white'
+                    : 'border-[#2C2C2C]/15 text-[#2C2C2C]/60 hover:border-[#2C2C2C]/40'
+                }`}
+              >
+                全部
+              </button>
+              {colorChipOrder.map((name) => (
+                <button
+                  key={name}
+                  type="button"
+                  onClick={() => setActiveColor((prev) => (prev === name ? null : name))}
+                  className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-full border text-xs whitespace-nowrap transition-all ${
+                    activeColor === name
+                      ? 'border-[#2C2C2C] bg-[#2C2C2C] text-white'
+                      : 'border-[#2C2C2C]/15 text-[#2C2C2C]/60 hover:border-[#2C2C2C]/40'
+                  }`}
+                >
+                  <span
+                    className="w-3 h-3 rounded-full"
+                    style={{ background: colorChipHex[name] }}
+                  />
+                  {name}
+                </button>
+              ))}
+            </div>
           </div>
-        </div>
+
+          {filtered.length === 0 ? (
+            <div className="px-8 py-16 text-center">
+              <p className="text-sm text-[#2C2C2C]/50 leading-relaxed">
+                没有找到相关的灵感，换个关键词或颜色试试
+              </p>
+              {hasFilter && (
+                <button
+                  type="button"
+                  onClick={clearFilters}
+                  className="mt-4 px-5 py-2.5 rounded-full border border-[#2C2C2C]/20 text-sm text-[#2C2C2C]/70 hover:border-[#2C2C2C]/40 transition-colors"
+                >
+                  清除筛选
+                </button>
+              )}
+            </div>
+          ) : (
+            <div className="px-4 pb-6 flex gap-3">
+              {/* Left Column */}
+              <div className="flex-1 flex flex-col gap-3">
+                {leftColumn.map((item, idx) => (
+                  <InspirationCard
+                    key={item.id}
+                    item={item}
+                    index={idx * 2}
+                    query={query}
+                    activeColor={activeColor}
+                    onRequestDelete={handleRequestDelete}
+                  />
+                ))}
+              </div>
+              {/* Right Column */}
+              <div className="flex-1 flex flex-col gap-3">
+                {rightColumn.map((item, idx) => (
+                  <InspirationCard
+                    key={item.id}
+                    item={item}
+                    index={idx * 2 + 1}
+                    query={query}
+                    activeColor={activeColor}
+                    onRequestDelete={handleRequestDelete}
+                  />
+                ))}
+              </div>
+            </div>
+          )}
+        </>
       )}
 
       <Modal isOpen={isModalOpen} onClose={handleClose} title="添加灵感">
@@ -236,10 +373,16 @@ export function InspirationWallPage() {
 function InspirationCard({
   item,
   index,
+  query,
+  activeColor,
   onRequestDelete,
 }: {
   item: Inspiration;
   index: number;
+  /** 当前搜索词（小写），用于高亮命中的色段 */
+  query: string;
+  /** 当前选中的色点筛选，用于高亮该颜色的色段 */
+  activeColor: string | null;
   onRequestDelete: (item: Inspiration) => void;
 }) {
   // Alternate between different aspect ratios for masonry effect
@@ -248,6 +391,13 @@ function InspirationCard({
 
   // 手机长按图片、电脑右键图片，都会打开删除确认框
   const { longPressProps } = useLongPress({ onTrigger: () => onRequestDelete(item) });
+
+  // 色段命中 = 搜索词包含该色名（或反之），或正按该色名做色点筛选
+  const isSegmentHit = (color: PaletteColor): boolean => {
+    if (activeColor) return color.name === activeColor;
+    if (!query) return false;
+    return color.name.includes(query) || query.includes(color.name);
+  };
 
   return (
     <div className="bg-[#F5F0E8] rounded-xl overflow-hidden">
@@ -263,6 +413,21 @@ function InspirationCard({
           className="w-full h-full object-cover"
         />
       </div>
+
+      {/* 主色条：宽度按占比分段（色卡即配色档案），搜索/筛选命中时该段描边高亮 */}
+      {item.palette && item.palette.length > 0 && (
+        <div className="flex h-2.5" aria-label="主色调">
+          {item.palette.map((color, i) => (
+            <div
+              key={i}
+              style={{ width: `${Math.round(color.ratio * 100)}%`, background: color.hex }}
+              className={isSegmentHit(color) ? 'ring-2 ring-inset ring-[#2C2C2C]/60' : undefined}
+              title={color.name}
+            />
+          ))}
+        </div>
+      )}
+
       {item.note && (
         <div className="px-3 py-2.5">
           <p className="text-sm text-[#2C2C2C] leading-relaxed line-clamp-2">

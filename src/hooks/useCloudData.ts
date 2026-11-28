@@ -8,6 +8,7 @@ import type {
   ClothingCategory,
   Inspiration,
   Outfit,
+  PaletteColor,
 } from '../types';
 
 type CloudTable = 'clothing' | 'outfits' | 'inspirations';
@@ -20,6 +21,11 @@ export interface CloudCollection<T> {
   add: (item: T) => Promise<void>;
   remove: (id: string) => Promise<void>;
   reload: () => Promise<void>;
+  /**
+   * 局部更新一条云端记录（数据库列名格式的字段），
+   * 目前用于灵感墙色板的懒补齐（palette 列在前后端字段名一致）。
+   */
+  update: (id: string, patch: CloudRow) => Promise<void>;
 }
 
 /** 把 Supabase 返回的英文报错转成用户看得懂的中文 */
@@ -131,7 +137,20 @@ function useCloudCollection<T extends { id: string }>(
     [table, user, getImageUrls]
   );
 
-  return { items, isLoading, error, add, remove, reload };
+  const update = useCallback(
+    async (id: string, patch: CloudRow) => {
+      if (!user) throw new Error('请先登录');
+
+      const { error: updateError } = await supabase.from(table).update(patch).eq('id', id);
+      if (updateError) throw new Error(toReadableError(updateError.message, '更新失败'));
+
+      // 先确认云端写成功，再更新本地界面（与 add/remove 同一信条）
+      setItems((prev) => prev.map((item) => (item.id === id ? ({ ...item, ...patch } as T) : item)));
+    },
+    [table, user]
+  );
+
+  return { items, isLoading, error, add, remove, reload, update };
 }
 
 /* ------------------------------------------------------------------
@@ -195,18 +214,28 @@ const mapOutfitToRow = (item: Outfit, userId: string): CloudRow => ({
   created_at: item.createdAt,
 });
 
-const mapInspirationRow = (row: CloudRow): Inspiration => ({
-  id: String(row.id),
-  imageUrl: String(row.image_url ?? ''),
-  note: String(row.note ?? ''),
-  createdAt: String(row.created_at ?? new Date().toISOString()),
-});
+const mapInspirationRow = (row: CloudRow): Inspiration => {
+  const item: Inspiration = {
+    id: String(row.id),
+    imageUrl: String(row.image_url ?? ''),
+    note: String(row.note ?? ''),
+    createdAt: String(row.created_at ?? new Date().toISOString()),
+  };
+
+  // 老数据没有色板；字段名前后端一致，直接透传
+  if (Array.isArray(row.palette)) {
+    item.palette = row.palette as PaletteColor[];
+  }
+
+  return item;
+};
 
 const mapInspirationToRow = (item: Inspiration, userId: string): CloudRow => ({
   id: item.id,
   user_id: userId,
   image_url: item.imageUrl,
   note: item.note,
+  palette: item.palette ?? null,
   created_at: item.createdAt,
 });
 
