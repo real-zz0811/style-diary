@@ -255,17 +255,24 @@ function getBackgroundColors(data: Uint8ClampedArray): { r: number; g: number; b
  * 收集中央区域的可用像素：剔除接近背景指纹的像素，正中区域双倍权重。
  * 安全网：特写图（衣服贴满边框）会让「背景≈主体」剔光像素，
  * 此时退回不剔除背景（仅跳过近白的老规则），宁可给整图色不给空结果。
+ *
+ * mode='relaxed'（佐证二审专用）：只剔半透明，不做任何背景剔除——
+ * AI 已经在语义层面选过穿搭颜色，像素阶段只是找证据，不该再狠剔
+ * （实测教训：竖排双图+室内暖背景会让佐证像素不足，导致 AI 明明
+ * 说出了颜色却兑现不了）。
  */
-function collectKeptPixels(data: Uint8ClampedArray): { pixels: KeptPixel[]; keptWeight: number } {
-  const backgroundColors = getBackgroundColors(data);
-  const isNearBackground = (r: number, g: number, b: number): boolean =>
-    backgroundColors.some((bg) => Math.hypot(r - bg.r, g - bg.g, b - bg.b) < BG_DISTANCE);
-
+function collectKeptPixels(
+  data: Uint8ClampedArray,
+  mode: 'standard' | 'relaxed' = 'standard'
+): { pixels: KeptPixel[]; keptWeight: number } {
   const lo = Math.floor(SAMPLE_SIZE * CENTER_RATIO);
   const hi = Math.ceil(SAMPLE_SIZE * (1 - CENTER_RATIO));
   const coreLo = Math.floor(SAMPLE_SIZE * CORE_RATIO);
   const coreHi = Math.ceil(SAMPLE_SIZE * (1 - CORE_RATIO));
   const centralTotal = (hi - lo) ** 2;
+
+  // 背景指纹匹配器：每次调用只估计一次边框指纹
+  const matchBackground = buildBackgroundMatcher(data);
 
   const sample = (suppressBackground: boolean, skipNearWhite: boolean): KeptPixel[] => {
     const pixels: KeptPixel[] = [];
@@ -282,7 +289,7 @@ function collectKeptPixels(data: Uint8ClampedArray): { pixels: KeptPixel[]; kept
           const [, s, l] = rgbToHsl(r, g, b);
           if (l > 0.86 && s < 0.15) continue; // 老的白墙规则，仅退回时使用
         }
-        if (suppressBackground && isNearBackground(r, g, b)) continue;
+        if (suppressBackground && matchBackground(r, g, b)) continue;
 
         const weight = x >= coreLo && x < coreHi && y >= coreLo && y < coreHi ? 2 : 1;
         pixels.push({ r, g, b, weight });
@@ -291,13 +298,26 @@ function collectKeptPixels(data: Uint8ClampedArray): { pixels: KeptPixel[]; kept
     return pixels;
   };
 
-  let pixels = sample(true, false);
-  if (pixels.length < centralTotal * BG_FALLBACK_RATIO) {
-    pixels = sample(false, true);
+  let pixels: KeptPixel[];
+  if (mode === 'relaxed') {
+    pixels = sample(false, false);
+  } else {
+    pixels = sample(true, false);
+    // 标准模式的安全网：背景≈主体剔过头时退回老规则
+    if (pixels.length < centralTotal * BG_FALLBACK_RATIO) {
+      pixels = sample(false, true);
+    }
   }
 
   const keptWeight = pixels.reduce((sum, p) => sum + p.weight, 0);
   return { pixels, keptWeight };
+}
+
+/** 由边框像素构建背景指纹匹配函数 */
+function buildBackgroundMatcher(data: Uint8ClampedArray): (r: number, g: number, b: number) => boolean {
+  const backgroundColors = getBackgroundColors(data);
+  return (r: number, g: number, b: number) =>
+    backgroundColors.some((bg) => Math.hypot(r - bg.r, g - bg.g, b - bg.b) < BG_DISTANCE);
 }
 
 /* ---------------- 启发式路径（v2.1，也是混合路径的回退） ---------------- */
@@ -396,10 +416,16 @@ async function requestOutfitColorNames(imageUrl: string): Promise<{ name: ColorN
 }
 
 /**
- * 把 AI 给出的色名映射回像素：在剔除背景后的中央像素里，找出属于
- * 每个色名的像素集合，用真实像素算出 hex 和占比（「佐证」机制：
- * AI 说的颜色在像素里找不到（或占比不足 1%），一律不采信 ——
- * 宁可少一个色段，也不要带着 AI 光环的幻觉颜色）。
+ * 把 AI 给出的色名映射回像素：找出属于每个色名的像素集合，用真实
+ * 像素算出 hex 和占比（「佐证」机制：AI 说的颜色在像素里找不到
+ * （或占比不足 1%），一律不采信 —— 宁可少一个色段，也不要带着
+ * AI 光环的幻觉颜色）。
+ *
+ * 两审制：一审标准采样（边框先验剔背景），二审放宽采样（不剔背景，
+ * AI 已语义筛过、像素阶段只求证据），**覆盖更多 AI 色名的一方获胜**；
+ * 打平时用一审（背景剔除更干净）。实测教训：竖排双图 + 室内暖背景
+ * 时，一审会把和背景接近的衣物像素一并剔掉，AI 明明说出了颜色却
+ * 兑现不了。两审都不过才返回 null 回退启发式。
  */
 async function mapAiNamesToPixels(
   imageUrl: string,
@@ -408,45 +434,59 @@ async function mapAiNamesToPixels(
   const data = await readPixels(imageUrl);
   if (!data) return null;
 
-  const { pixels, keptWeight } = collectKeptPixels(data);
-  if (keptWeight < 60) return null;
-
-  // 按像素色名聚合（权重计入）
-  const byName = new Map<ColorName, Bucket>();
-  for (const p of pixels) {
-    const name = pixelColorName(p.r, p.g, p.b);
-    const bucket = byName.get(name);
-    if (bucket) {
-      bucket.count += p.weight;
-      bucket.rSum += p.r * p.weight;
-      bucket.gSum += p.g * p.weight;
-      bucket.bSum += p.b * p.weight;
-    } else {
-      byName.set(name, {
-        count: p.weight,
-        rSum: p.r * p.weight,
-        gSum: p.g * p.weight,
-        bSum: p.b * p.weight,
-      });
-    }
-  }
-
-  // 佐证过滤：色名 → 像素占比 ≥ 1% 才采信
-  const verified = aiColors
-    .map(({ name }) => {
+  const verify = (
+    pixels: KeptPixel[],
+    keptWeight: number
+  ): { ratio: number; r: number; g: number; b: number }[] => {
+    // 按像素色名聚合（权重计入）
+    const byName = new Map<ColorName, Bucket>();
+    for (const p of pixels) {
+      const name = pixelColorName(p.r, p.g, p.b);
       const bucket = byName.get(name);
-      if (!bucket) return null;
-      const ratio = bucket.count / keptWeight;
-      if (ratio < AI_MIN_RATIO) return null;
-      return {
-        ratio,
-        r: bucket.rSum / bucket.count,
-        g: bucket.gSum / bucket.count,
-        b: bucket.bSum / bucket.count,
-      };
-    })
-    .filter((c): c is { ratio: number; r: number; g: number; b: number } => c !== null)
-    .slice(0, MAX_COLORS);
+      if (bucket) {
+        bucket.count += p.weight;
+        bucket.rSum += p.r * p.weight;
+        bucket.gSum += p.g * p.weight;
+        bucket.bSum += p.b * p.weight;
+      } else {
+        byName.set(name, {
+          count: p.weight,
+          rSum: p.r * p.weight,
+          gSum: p.g * p.weight,
+          bSum: p.b * p.weight,
+        });
+      }
+    }
+
+    return aiColors
+      .map(({ name }) => {
+        const bucket = byName.get(name);
+        if (!bucket) return null;
+        const ratio = bucket.count / keptWeight;
+        if (ratio < AI_MIN_RATIO) return null;
+        return {
+          ratio,
+          r: bucket.rSum / bucket.count,
+          g: bucket.gSum / bucket.count,
+          b: bucket.bSum / bucket.count,
+        };
+      })
+      .filter((c): c is { ratio: number; r: number; g: number; b: number } => c !== null)
+      .slice(0, MAX_COLORS);
+  };
+
+  // 一审：标准采样（边框先验剔背景）；二审：放宽采样（不剔背景）
+  const standard = collectKeptPixels(data);
+  const standardVerified =
+    standard.keptWeight >= 60 ? verify(standard.pixels, standard.keptWeight) : [];
+
+  const relaxed = collectKeptPixels(data, 'relaxed');
+  const relaxedVerified =
+    relaxed.keptWeight >= 60 ? verify(relaxed.pixels, relaxed.keptWeight) : [];
+
+  // 覆盖更多 AI 色名的一方获胜；打平用一审（背景剔除更干净）
+  const verified =
+    relaxedVerified.length > standardVerified.length ? relaxedVerified : standardVerified;
 
   if (verified.length === 0) return null;
 
