@@ -1,41 +1,43 @@
+import { supabase } from './supabase';
 import type { PaletteColor } from '../types';
 
 /* ------------------------------------------------------------------
- * 灵感图主色调提取
+ * 灵感图主色调提取 · v3 混合架构
  *
- * 为什么用 canvas 而不用 AI：取色是确定性计算，canvas 像素级测量
- * 比视觉模型「看图说颜色」更准（拿到真实 hex）、零成本、离线可用，
- * 也不占每日 50 次的 AI 限额。AI 留给语义任务（分类、命名）。
+ * 分工（各干擅长的事）：
+ *   AI（视觉模型）→ 语义判断：「哪些颜色属于穿搭本体」。
+ *     纯颜色聚类分不开相近的颜色（实测：黑白穿搭图混入街景灰绿，
+ *     因为「这是衣服还是街道」是语义概念，不是色彩距离概念）。
+ *   canvas（像素计算）→ 精确数值：AI 给出的每个色名都要在像素里
+ *     找到「佐证」，用真实像素算出 hex 和占比（AI 说不准色值）。
+ *   失败静默回退 → AI 不可用/超时/限额满时，自动退回 v2.1 启发式
+ *     （边框先验 + 聚类），取色功能永远在线 —— 和项目「AI 是加速器
+ *     不是必经环节」的哲学一脉相承。
  *
- * 怎么让色条代表「穿搭本体」而不是整张图（v2：边框先验）：
- *   1. 先用最外圈 12% 的像素估计「背景指纹」——街拍的外圈基本是
- *      路面、墙面、天空，和穿搭无关；
- *   2. 中央采样时，接近背景指纹的像素直接剔除（灰绿路面不再混入）；
- *   3. 不再无条件跳过近白像素——白色大衣不再被误当白墙剔除
- *     （只有边框本身也是白时才剔，即真·白墙场景）；
- *   4. 画面正中央 50% 双倍权重——穿搭主体通常居中；
- *   5. 安全网：特写图（衣服贴满边框）会把「背景≈主体」剔光，
- *      此时退回 v1 规则，宁可给整图色也不给空结果。
+ * 背景剔除（v2，启发式路径与像素佐证共用）：
+ *   最外圈 12% 像素估计背景指纹，中央采样时剔除接近背景的像素，
+ *   画面正中 50% 双倍权重；特写图有安全网回退。
  *
- * 质感纪律（莫兰迪化，防止出现 Office 色卡式的「土」）：
+ * 质感纪律（莫兰迪化）：
  *   1. 色相不动 —— 颜色身份不变，色名搜索不受影响；
  *   2. 饱和度封顶 50% —— 荧光绿压成苔绿，正红压成砖红；
- *   3. 明度压进 30%~75% 的「面料带」—— 纯黑变深灰、刺眼白变米白；
- *   4. 黑白豁免（v2.1，用户实测反馈）：黑白是穿搭的锚色，压灰反而失真
- *     —— 黑保留真实深度（仅防死黑 #000），白用固定柔白（比卡片米白
- *     底 #F5F0E8 更亮一档、不到刺眼纯白）。
+ *   3. 明度压进 30%~75% 的「面料带」；
+ *   4. 黑白豁免：黑白是穿搭锚色，压灰反而失真 ——
+ *     黑保留真实深度（仅防死黑），白用固定柔白（比卡片米白底
+ *     #F5F0E8 更亮一档，不到刺眼纯白）。
  * ------------------------------------------------------------------ */
 
-const SAMPLE_SIZE = 64; // 缩略采样尺寸：64x64，取背景指纹和聚类都更稳
+const SAMPLE_SIZE = 64; // 缩略采样尺寸
 const CENTER_RATIO = 0.15; // 只采中央 70% 区域
 const CORE_RATIO = 0.25; // 画面正中 50% 区域双倍权重（穿搭主体通常居中）
 const BORDER_RATIO = 0.12; // 最外圈 12% 用于估计背景色
 const BG_BUCKET_SHARE = 0.06; // 占边框像素 ≥6% 的颜色才算背景指纹
 const BG_DISTANCE = 52; // 与背景指纹 RGB 距离小于此值的中央像素被剔除
-const BG_FALLBACK_RATIO = 0.12; // 背景剔除后剩余不足 12% 视为误伤，退回 v1
+const BG_FALLBACK_RATIO = 0.12; // 背景剔除后剩余不足 12% 视为误伤，退回不剔除
 const MERGE_DISTANCE = 56; // RGB 距离小于此值视为同色簇（0~255 标度）
 const MAX_COLORS = 4; // 最多取 4 个主色
-const MIN_RATIO = 0.08; // 占比低于 8% 的簇不进色条
+const MIN_RATIO = 0.08; // 启发式路径：占比低于 8% 的簇不进色条
+const AI_MIN_RATIO = 0.01; // 混合路径：色名至少要在像素里占 1% 才算有佐证
 const NEUTRAL_SATURATION = 0.09; // 低于此饱和度按黑白灰系命名
 
 const MAX_SATURATION = 0.5;
@@ -47,27 +49,8 @@ const WHITE_SWATCH = '#FAF7F0';
 const BLACK_LIGHTNESS_MIN = 0.08;
 const BLACK_LIGHTNESS_MAX = 0.26;
 
-type Bucket = { count: number; rSum: number; gSum: number; bSum: number };
-
-/** 像素入桶（量化到 4bit/通道），桶内累加原值以便还原均值色 */
-function addPixelToBucket(
-  buckets: Map<number, Bucket>,
-  r: number,
-  g: number,
-  b: number,
-  weight: number
-): void {
-  const key = ((r >> 4) << 8) | ((g >> 4) << 4) | (b >> 4);
-  const bucket = buckets.get(key);
-  if (bucket) {
-    bucket.count += weight;
-    bucket.rSum += r * weight;
-    bucket.gSum += g * weight;
-    bucket.bSum += b * weight;
-  } else {
-    buckets.set(key, { count: weight, rSum: r * weight, gSum: g * weight, bSum: b * weight });
-  }
-}
+/** 前端等待 AI 色名结果的时限；超时按失败处理，静默回退启发式 */
+const CLIENT_TIMEOUT_MS = 20_000;
 
 /** 快捷筛选色点的顺序与代表色（和 colorNameOf 的取名集合一一对应） */
 export const colorChipOrder = ['黑', '白', '灰', '米', '驼', '棕', '红', '粉', '黄', '绿', '蓝', '紫'] as const;
@@ -86,6 +69,10 @@ export const colorChipHex: Record<(typeof colorChipOrder)[number], string> = {
   蓝: '#7E97A8',
   紫: '#9A8AA0',
 };
+
+type ColorName = (typeof colorChipOrder)[number];
+type Bucket = { count: number; rSum: number; gSum: number; bSum: number };
+type KeptPixel = { r: number; g: number; b: number; weight: number };
 
 /* ---------------- 颜色空间转换 ---------------- */
 
@@ -129,8 +116,8 @@ function toHex(r: number, g: number, b: number): string {
   return `#${[r, g, b].map((v) => Math.max(0, Math.min(255, v)).toString(16).padStart(2, '0')).join('')}`;
 }
 
-/** 色名映射：基于（已规范化的）HSL，输出值恒属于 colorChipOrder 的取名集合 */
-function colorNameOf(h: number, s: number, l: number): (typeof colorChipOrder)[number] {
+/** 色名映射：色相用原始值，饱和度用封顶后的值，明度用原始值 */
+function colorNameOf(h: number, s: number, l: number): ColorName {
   if (s < NEUTRAL_SATURATION) {
     if (l >= 0.66) return '白';
     if (l >= 0.32) return '灰';
@@ -141,9 +128,8 @@ function colorNameOf(h: number, s: number, l: number): (typeof colorChipOrder)[n
 
   if (hue >= 20 && hue < 55) {
     // 暖色区（驼/米/白/棕/芥末黄）：按明度和饱和度细分。
-    // 校准点：经典驼色 #C8A882 ≈ h33 s0.39 l0.65 → 驼；
-    // 奶油米色 #E6DCC8（s0.37）→ 米；暖白大衣 #EDE9E1（s0.25）→ 白
-    // （米白大衣搜「白」应命中，米/白分界收紧在 s0.30）；
+    // 校准点：驼 #C8A882（h33 s0.39 l0.65）→ 驼；奶油米 #E6DCC8（s0.37）→ 米；
+    // 暖白大衣 #EDE9E1（s0.25）→ 白（米白大衣搜「白」应命中）；
     // 芥末黄 #C4A94D（h46 s0.70）→ 黄；深棕 #6B4F3A → 棕。
     if (l >= 0.7) return s >= 0.3 ? '米' : '白';
     if (hue >= 45 && s >= 0.45) return '黄';
@@ -160,7 +146,48 @@ function colorNameOf(h: number, s: number, l: number): (typeof colorChipOrder)[n
   return '红';
 }
 
-/* ---------------- 图片加载 ---------------- */
+/** 单个像素的色名（先压饱和度再判名，与色段命名规则一致） */
+function pixelColorName(r: number, g: number, b: number): ColorName {
+  const [h, s, l] = rgbToHsl(r, g, b);
+  return colorNameOf(h, Math.min(s, MAX_SATURATION), l);
+}
+
+/** 像素归段（量化到 4bit/通道），桶内累加原值以便还原均值色 */
+function addPixelToBucket(buckets: Map<number, Bucket>, r: number, g: number, b: number, weight: number): void {
+  const key = ((r >> 4) << 8) | ((g >> 4) << 4) | (b >> 4);
+  const bucket = buckets.get(key);
+  if (bucket) {
+    bucket.count += weight;
+    bucket.rSum += r * weight;
+    bucket.gSum += g * weight;
+    bucket.bSum += b * weight;
+  } else {
+    buckets.set(key, { count: weight, rSum: r * weight, gSum: g * weight, bSum: b * weight });
+  }
+}
+
+/** 任意 RGB → 色段（莫兰迪纪律 + 黑白豁免，v2.1 规则，两条路径共用） */
+function normalizeToPaletteColor(r: number, g: number, b: number, ratio: number): PaletteColor {
+  const [h, s, l] = rgbToHsl(r, g, b);
+  const s2 = Math.min(s, MAX_SATURATION);
+  const name = colorNameOf(h, s2, l);
+
+  // 黑白豁免：黑白是穿搭的锚色，被莫兰迪压灰反而失真
+  if (name === '白') {
+    return { hex: WHITE_SWATCH, name, ratio };
+  }
+  if (name === '黑') {
+    const l2 = Math.min(Math.max(l, BLACK_LIGHTNESS_MIN), BLACK_LIGHTNESS_MAX);
+    const [r2, g2, b2] = hslToRgb(h, s2, l2);
+    return { hex: toHex(r2, g2, b2), name, ratio };
+  }
+
+  const l2 = Math.min(Math.max(l, MIN_LIGHTNESS), MAX_LIGHTNESS);
+  const [r2, g2, b2] = hslToRgb(h, s2, l2);
+  return { hex: toHex(r2, g2, b2), name, ratio };
+}
+
+/* ---------------- 图片加载与像素读取 ---------------- */
 
 function loadImage(src: string): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
@@ -174,14 +201,8 @@ function loadImage(src: string): Promise<HTMLImageElement> {
   });
 }
 
-/* ---------------- 主入口 ---------------- */
-
-/**
- * 从图片提取主色调（3~4 个色段）。
- * 任何失败（加载失败、跨域被拒、像素太少）都返回 null，
- * 由调用方静默降级 —— 和项目「AI 是加速器不是必经环节」同一哲学。
- */
-export async function extractPalette(imageUrl: string): Promise<PaletteColor[] | null> {
+/** 把图片缩到采样尺寸并读取像素；任何失败返回 null（由调用方静默降级） */
+async function readPixels(imageUrl: string): Promise<Uint8ClampedArray | null> {
   try {
     const img = await loadImage(imageUrl);
 
@@ -192,146 +213,261 @@ export async function extractPalette(imageUrl: string): Promise<PaletteColor[] |
     if (!ctx) return null;
 
     ctx.drawImage(img, 0, 0, SAMPLE_SIZE, SAMPLE_SIZE);
-    const { data } = ctx.getImageData(0, 0, SAMPLE_SIZE, SAMPLE_SIZE); // 跨域被拒时在这里抛错
+    return ctx.getImageData(0, 0, SAMPLE_SIZE, SAMPLE_SIZE).data; // 跨域被拒时在这里抛错
+  } catch {
+    return null;
+  }
+}
 
-    /* —— 第一步：边框先验估计背景指纹 —— */
-    const borderW = Math.max(3, Math.round(SAMPLE_SIZE * BORDER_RATIO));
-    const borderBuckets = new Map<number, Bucket>();
-    let borderTotal = 0;
-    for (let y = 0; y < SAMPLE_SIZE; y++) {
-      for (let x = 0; x < SAMPLE_SIZE; x++) {
-        const isBorder =
-          x < borderW || x >= SAMPLE_SIZE - borderW || y < borderW || y >= SAMPLE_SIZE - borderW;
-        if (!isBorder) continue;
+/* ---------------- 背景剔除（边框先验，两条路径共用） ---------------- */
 
+/** 用最外圈像素估计背景色指纹（街拍外圈基本是路面/天空/墙面） */
+function getBackgroundColors(data: Uint8ClampedArray): { r: number; g: number; b: number }[] {
+  const borderW = Math.max(3, Math.round(SAMPLE_SIZE * BORDER_RATIO));
+  const borderBuckets = new Map<number, Bucket>();
+  let borderTotal = 0;
+
+  for (let y = 0; y < SAMPLE_SIZE; y++) {
+    for (let x = 0; x < SAMPLE_SIZE; x++) {
+      const isBorder =
+        x < borderW || x >= SAMPLE_SIZE - borderW || y < borderW || y >= SAMPLE_SIZE - borderW;
+      if (!isBorder) continue;
+
+      const i = (y * SAMPLE_SIZE + x) * 4;
+      if (data[i + 3] < 128) continue;
+      borderTotal++;
+      addPixelToBucket(borderBuckets, data[i], data[i + 1], data[i + 2], 1);
+    }
+  }
+
+  return [...borderBuckets.values()]
+    .sort((a, b) => b.count - a.count)
+    .filter((bucket) => bucket.count / Math.max(borderTotal, 1) >= BG_BUCKET_SHARE)
+    .slice(0, 8)
+    .map((bucket) => ({
+      r: bucket.rSum / bucket.count,
+      g: bucket.gSum / bucket.count,
+      b: bucket.bSum / bucket.count,
+    }));
+}
+
+/**
+ * 收集中央区域的可用像素：剔除接近背景指纹的像素，正中区域双倍权重。
+ * 安全网：特写图（衣服贴满边框）会让「背景≈主体」剔光像素，
+ * 此时退回不剔除背景（仅跳过近白的老规则），宁可给整图色不给空结果。
+ */
+function collectKeptPixels(data: Uint8ClampedArray): { pixels: KeptPixel[]; keptWeight: number } {
+  const backgroundColors = getBackgroundColors(data);
+  const isNearBackground = (r: number, g: number, b: number): boolean =>
+    backgroundColors.some((bg) => Math.hypot(r - bg.r, g - bg.g, b - bg.b) < BG_DISTANCE);
+
+  const lo = Math.floor(SAMPLE_SIZE * CENTER_RATIO);
+  const hi = Math.ceil(SAMPLE_SIZE * (1 - CENTER_RATIO));
+  const coreLo = Math.floor(SAMPLE_SIZE * CORE_RATIO);
+  const coreHi = Math.ceil(SAMPLE_SIZE * (1 - CORE_RATIO));
+  const centralTotal = (hi - lo) ** 2;
+
+  const sample = (suppressBackground: boolean, skipNearWhite: boolean): KeptPixel[] => {
+    const pixels: KeptPixel[] = [];
+    for (let y = lo; y < hi; y++) {
+      for (let x = lo; x < hi; x++) {
         const i = (y * SAMPLE_SIZE + x) * 4;
-        if (data[i + 3] < 128) continue;
-        borderTotal++;
-        addPixelToBucket(borderBuckets, data[i], data[i + 1], data[i + 2], 1);
+        if (data[i + 3] < 128) continue; // 半透明像素
+
+        const r = data[i];
+        const g = data[i + 1];
+        const b = data[i + 2];
+
+        if (skipNearWhite) {
+          const [, s, l] = rgbToHsl(r, g, b);
+          if (l > 0.86 && s < 0.15) continue; // 老的白墙规则，仅退回时使用
+        }
+        if (suppressBackground && isNearBackground(r, g, b)) continue;
+
+        const weight = x >= coreLo && x < coreHi && y >= coreLo && y < coreHi ? 2 : 1;
+        pixels.push({ r, g, b, weight });
       }
     }
+    return pixels;
+  };
 
-    const backgroundColors = [...borderBuckets.values()]
-      .sort((a, b) => b.count - a.count)
-      .filter((bucket) => bucket.count / Math.max(borderTotal, 1) >= BG_BUCKET_SHARE)
-      .slice(0, 8)
-      .map((bucket) => ({
+  let pixels = sample(true, false);
+  if (pixels.length < centralTotal * BG_FALLBACK_RATIO) {
+    pixels = sample(false, true);
+  }
+
+  const keptWeight = pixels.reduce((sum, p) => sum + p.weight, 0);
+  return { pixels, keptWeight };
+}
+
+/* ---------------- 启发式路径（v2.1，也是混合路径的回退） ---------------- */
+
+/**
+ * 纯算法取色：像素聚类出主色簇，不经过任何 AI。
+ * 任何失败都返回 null，由调用方静默降级。
+ */
+export async function extractPalette(imageUrl: string): Promise<PaletteColor[] | null> {
+  const data = await readPixels(imageUrl);
+  if (!data) return null;
+
+  const { pixels, keptWeight } = collectKeptPixels(data);
+  if (keptWeight < 60) return null; // 有效像素太少，宁可不给建议
+
+  // 量化入桶 → 按占比聚类
+  const buckets = new Map<number, Bucket>();
+  for (const p of pixels) {
+    addPixelToBucket(buckets, p.r, p.g, p.b, p.weight);
+  }
+
+  const sorted = [...buckets.values()].sort((a, b) => b.count - a.count);
+  const clusters: Bucket[] = [];
+  for (const bucket of sorted) {
+    const r = bucket.rSum / bucket.count;
+    const g = bucket.gSum / bucket.count;
+    const b = bucket.bSum / bucket.count;
+
+    let merged = false;
+    for (const cluster of clusters) {
+      const cr = cluster.rSum / cluster.count;
+      const cg = cluster.gSum / cluster.count;
+      const cb = cluster.bSum / cluster.count;
+      if (Math.hypot(r - cr, g - cg, b - cb) < MERGE_DISTANCE) {
+        cluster.count += bucket.count;
+        cluster.rSum += bucket.rSum;
+        cluster.gSum += bucket.gSum;
+        cluster.bSum += bucket.bSum;
+        merged = true;
+        break;
+      }
+    }
+    if (!merged && clusters.length < 8) {
+      clusters.push({ ...bucket });
+    }
+  }
+
+  const chosen = clusters
+    .map((cluster) => ({
+      ratio: cluster.count / keptWeight,
+      r: cluster.rSum / cluster.count,
+      g: cluster.gSum / cluster.count,
+      b: cluster.bSum / cluster.count,
+    }))
+    .filter((c) => c.ratio >= MIN_RATIO)
+    .slice(0, MAX_COLORS);
+
+  if (chosen.length === 0) return null;
+
+  const totalRatio = chosen.reduce((sum, c) => sum + c.ratio, 0);
+  return chosen.map((c) => normalizeToPaletteColor(c.r, c.g, c.b, c.ratio / totalRatio));
+}
+
+/* ---------------- AI 色名路径（v3 混合架构） ---------------- */
+
+/** 请 AI 判断穿搭主色名；任何失败返回空数组（静默，由调用方回退启发式） */
+async function requestOutfitColorNames(imageUrl: string): Promise<{ name: ColorName; weight: number }[]> {
+  try {
+    const invokePromise = supabase.functions.invoke<{ colors?: { name: string; weight: number }[] }>(
+      'extract-palette',
+      { body: { imageUrl } }
+    );
+
+    // functions.invoke 没有超时参数，用 Promise.race 兜底
+    const timeoutPromise = new Promise<null>((resolve) => {
+      setTimeout(() => resolve(null), CLIENT_TIMEOUT_MS);
+    });
+
+    const response = await Promise.race([invokePromise, timeoutPromise]);
+    if (!response) return []; // 前端等待超时
+
+    const { data, error } = response;
+    if (error || !data || !Array.isArray(data.colors)) {
+      console.warn('AI 主色识别未成功（已回退启发式取色）：', error?.message ?? '返回数据无效');
+      return [];
+    }
+
+    return data.colors.filter(
+      (c): c is { name: ColorName; weight: number } =>
+        typeof c?.name === 'string' && (colorChipOrder as readonly string[]).includes(c.name)
+    );
+  } catch (err) {
+    console.warn('AI 主色请求异常（已回退启发式取色）：', err);
+    return [];
+  }
+}
+
+/**
+ * 把 AI 给出的色名映射回像素：在剔除背景后的中央像素里，找出属于
+ * 每个色名的像素集合，用真实像素算出 hex 和占比（「佐证」机制：
+ * AI 说的颜色在像素里找不到（或占比不足 1%），一律不采信 ——
+ * 宁可少一个色段，也不要带着 AI 光环的幻觉颜色）。
+ */
+async function mapAiNamesToPixels(
+  imageUrl: string,
+  aiColors: { name: ColorName; weight: number }[]
+): Promise<PaletteColor[] | null> {
+  const data = await readPixels(imageUrl);
+  if (!data) return null;
+
+  const { pixels, keptWeight } = collectKeptPixels(data);
+  if (keptWeight < 60) return null;
+
+  // 按像素色名聚合（权重计入）
+  const byName = new Map<ColorName, Bucket>();
+  for (const p of pixels) {
+    const name = pixelColorName(p.r, p.g, p.b);
+    const bucket = byName.get(name);
+    if (bucket) {
+      bucket.count += p.weight;
+      bucket.rSum += p.r * p.weight;
+      bucket.gSum += p.g * p.weight;
+      bucket.bSum += p.b * p.weight;
+    } else {
+      byName.set(name, {
+        count: p.weight,
+        rSum: p.r * p.weight,
+        gSum: p.g * p.weight,
+        bSum: p.b * p.weight,
+      });
+    }
+  }
+
+  // 佐证过滤：色名 → 像素占比 ≥ 1% 才采信
+  const verified = aiColors
+    .map(({ name }) => {
+      const bucket = byName.get(name);
+      if (!bucket) return null;
+      const ratio = bucket.count / keptWeight;
+      if (ratio < AI_MIN_RATIO) return null;
+      return {
+        ratio,
         r: bucket.rSum / bucket.count,
         g: bucket.gSum / bucket.count,
         b: bucket.bSum / bucket.count,
-      }));
+      };
+    })
+    .filter((c): c is { ratio: number; r: number; g: number; b: number } => c !== null)
+    .slice(0, MAX_COLORS);
 
-    const isNearBackground = (r: number, g: number, b: number): boolean =>
-      backgroundColors.some((bg) => Math.hypot(r - bg.r, g - bg.g, b - bg.b) < BG_DISTANCE);
+  if (verified.length === 0) return null;
 
-    /* —— 第二步：中央采样（剔除接近背景的像素 + 主体居中双倍权重） —— */
-    const lo = Math.floor(SAMPLE_SIZE * CENTER_RATIO);
-    const hi = Math.ceil(SAMPLE_SIZE * (1 - CENTER_RATIO));
-    const coreLo = Math.floor(SAMPLE_SIZE * CORE_RATIO);
-    const coreHi = Math.ceil(SAMPLE_SIZE * (1 - CORE_RATIO));
-    const centralTotal = (hi - lo) ** 2;
+  const totalRatio = verified.reduce((sum, c) => sum + c.ratio, 0);
+  return verified.map((c) => normalizeToPaletteColor(c.r, c.g, c.b, c.ratio / totalRatio));
+}
 
-    const sampleCentral = (suppressBackground: boolean, skipNearWhite: boolean) => {
-      const buckets = new Map<number, Bucket>();
-      let kept = 0;
+/**
+ * 灵感图取色总入口（v3 混合架构）：
+ *   1. 先问 AI「这套穿搭的主色是哪几个」（语义判断，分得清衣服和街道）；
+ *   2. AI 的每个色名回到 canvas 像素里做佐证，算出真实 hex 和占比；
+ *   3. AI 不可用 / 超时 / 限额满 / 解析失败 / 佐证不通过 —— 一律静默
+ *      回退 v2.1 启发式，取色功能永远在线。
+ */
+export async function getPalette(imageUrl: string): Promise<PaletteColor[] | null> {
+  const aiColors = await requestOutfitColorNames(imageUrl);
 
-      for (let y = lo; y < hi; y++) {
-        for (let x = lo; x < hi; x++) {
-          const i = (y * SAMPLE_SIZE + x) * 4;
-          if (data[i + 3] < 128) continue; // 半透明像素
-
-          const r = data[i];
-          const g = data[i + 1];
-          const b = data[i + 2];
-
-          if (skipNearWhite) {
-            const [, s, l] = rgbToHsl(r, g, b);
-            if (l > 0.86 && s < 0.15) continue; // v1 的白墙规则，仅退回时使用
-          }
-          if (suppressBackground && isNearBackground(r, g, b)) continue;
-
-          const weight = x >= coreLo && x < coreHi && y >= coreLo && y < coreHi ? 2 : 1;
-          addPixelToBucket(buckets, r, g, b, weight);
-          kept += weight;
-        }
-      }
-
-      return { buckets, kept };
-    };
-
-    let { buckets, kept } = sampleCentral(true, false);
-
-    // 安全网：衣服贴满边框的特写图会让「背景指纹≈主体色」，剔除后所剩无几，
-    // 此时退回 v1 规则（不剔背景、跳过近白）—— 宁可给整图色，不给空结果
-    if (kept < centralTotal * BG_FALLBACK_RATIO) {
-      ({ buckets, kept } = sampleCentral(false, true));
-    }
-
-    if (kept < 60) return null; // 有效像素太少，宁可不给建议
-
-    // 按占比降序，把相近的桶聚成色簇（最多 8 簇，取前 4 进色条）
-    const sorted = [...buckets.values()].sort((a, b) => b.count - a.count);
-    const clusters: Bucket[] = [];
-    for (const bucket of sorted) {
-      const r = bucket.rSum / bucket.count;
-      const g = bucket.gSum / bucket.count;
-      const b = bucket.bSum / bucket.count;
-
-      let merged = false;
-      for (const cluster of clusters) {
-        const cr = cluster.rSum / cluster.count;
-        const cg = cluster.gSum / cluster.count;
-        const cb = cluster.bSum / cluster.count;
-        if (Math.hypot(r - cr, g - cg, b - cb) < MERGE_DISTANCE) {
-          cluster.count += bucket.count;
-          cluster.rSum += bucket.rSum;
-          cluster.gSum += bucket.gSum;
-          cluster.bSum += bucket.bSum;
-          merged = true;
-          break;
-        }
-      }
-      if (!merged && clusters.length < 8) {
-        clusters.push({ ...bucket });
-      }
-    }
-
-    const chosen = clusters
-      .map((cluster) => ({
-        ratio: cluster.count / kept,
-        r: cluster.rSum / cluster.count,
-        g: cluster.gSum / cluster.count,
-        b: cluster.bSum / cluster.count,
-      }))
-      .filter((c) => c.ratio >= MIN_RATIO)
-      .slice(0, MAX_COLORS);
-
-    if (chosen.length === 0) return null;
-
-    const totalRatio = chosen.reduce((sum, c) => sum + c.ratio, 0);
-    return chosen.map((c) => {
-      const [h, s, l] = rgbToHsl(c.r, c.g, c.b);
-      // 饱和度封顶对所有颜色生效；色名用「原始明度」判定（黑白不再被压进面料带）
-      const s2 = Math.min(s, MAX_SATURATION);
-      const name = colorNameOf(h, s2, l);
-
-      // 黑白豁免：黑白是穿搭的锚色，被莫兰迪压灰反而失真
-      if (name === '白') {
-        return { hex: WHITE_SWATCH, name, ratio: c.ratio / totalRatio };
-      }
-      if (name === '黑') {
-        const l2 = Math.min(Math.max(l, BLACK_LIGHTNESS_MIN), BLACK_LIGHTNESS_MAX);
-        const [r2, g2, b2] = hslToRgb(h, s2, l2);
-        return { hex: toHex(r2, g2, b2), name, ratio: c.ratio / totalRatio };
-      }
-
-      // 其余颜色照走莫兰迪纪律：压饱和度、收明度
-      const l2 = Math.min(Math.max(l, MIN_LIGHTNESS), MAX_LIGHTNESS);
-      const [r2, g2, b2] = hslToRgb(h, s2, l2);
-      return { hex: toHex(r2, g2, b2), name, ratio: c.ratio / totalRatio };
-    });
-  } catch {
-    // 加载失败 / canvas 被污染 / 解码异常 —— 一律静默，不给错误建议
-    return null;
+  if (aiColors.length > 0) {
+    const mapped = await mapAiNamesToPixels(imageUrl, aiColors);
+    if (mapped) return mapped;
   }
+
+  return extractPalette(imageUrl);
 }

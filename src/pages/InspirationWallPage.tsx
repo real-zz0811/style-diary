@@ -5,7 +5,7 @@ import { ImageUpload } from '../components/ImageUpload';
 import { useInspirationsCloud } from '../hooks/useCloudData';
 import { useLongPress } from '../hooks/useLongPress';
 import { generateId } from '../lib/id';
-import { colorChipHex, colorChipOrder, extractPalette } from '../lib/palette';
+import { colorChipHex, colorChipOrder, getPalette } from '../lib/palette';
 import type { Inspiration, PaletteColor } from '../types';
 
 export function InspirationWallPage() {
@@ -38,10 +38,11 @@ export function InspirationWallPage() {
   const [deleteError, setDeleteError] = useState('');
 
   /**
-   * 老数据懒补齐：AI 色板功能上线前的灵感图没有 palette 字段。
-   * 图片本来就会在网格里加载，这里复用浏览器缓存做一次取色并写回云端，
-   * 下次加载就是结构化数据了。每张图每个会话只试一次；失败静默，
-   * 下次进入页面还有机会 —— 与项目「失败不打扰用户」的一贯哲学一致。
+   * 老数据懒补齐：色板功能上线前的灵感图没有 palette 字段。
+   * 每张走混合取色（AI 判断穿搭主色名 → 像素佐证算出真实色值，
+   * AI 不可用时自动回退纯算法），算出即写回云端，下次就是静态数据。
+   * 每张图每个会话只试一次；失败静默，下次进页面还有机会。
+   * 小并发（每批 3 张）：一张图一次 AI 调用，避免瞬时打满每日限额。
    */
   useEffect(() => {
     if (isLoading) return;
@@ -51,12 +52,25 @@ export function InspirationWallPage() {
     );
     if (pending.length === 0) return;
 
+    // 先全部标记「已试」，避免 items 更新触发 effect 时重复入队
     for (const item of pending) {
       backfillTriedRef.current.add(item.id);
-      void extractPalette(item.imageUrl).then((palette) => {
-        if (palette) void update(item.id, { palette });
-      });
     }
+
+    const queue = [...pending];
+    const runBackfill = async () => {
+      while (queue.length > 0) {
+        const batch = queue.splice(0, 3);
+        await Promise.all(
+          batch.map((item) =>
+            getPalette(item.imageUrl).then((palette) => {
+              if (palette) void update(item.id, { palette });
+            })
+          )
+        );
+      }
+    };
+    void runBackfill();
   }, [inspirations, isLoading, update]);
 
   const handleSave = async () => {
@@ -65,9 +79,9 @@ export function InspirationWallPage() {
     setIsSaving(true);
     setSaveError('');
     try {
-      // 保存前从图片像素提取主色调（约几十毫秒）。
+      // 保存前提取主色调（混合架构：AI 出色名 → 像素佐证出色值）。
       // 提取失败静默入库（不带色板）—— 列表渲染后懒补齐还有机会补上。
-      const palette = await extractPalette(formData.imageUrl);
+      const palette = await getPalette(formData.imageUrl);
 
       const newItem: Inspiration = {
         id: generateId(),
