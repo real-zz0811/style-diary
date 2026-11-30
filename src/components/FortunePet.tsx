@@ -24,32 +24,34 @@ import {
  * 当天已生成过则直接读库，不再调 AI。
  * ------------------------------------------------------------------ */
 
-/** 签签的猫脸（头像 / 卡片 / 引导页共用同一个形象）——kawaii 贴纸风：奶白圆脸 + 粗深棕描边 */
+/** 签签的猫脸（头像 / 卡片 / 引导页共用同一个形象）——kawaii 贴纸风，按参考图画法：
+ *  一条连贯曲线勾出整个头形（脸颊最宽、额头收窄、短宽耳、圆下巴），耳与脸无拼缝 */
 function CatFace({ size = 44 }: { size?: number }) {
   return (
     <svg viewBox="0 0 120 120" width={size} height={size} aria-hidden="true">
-      {/* 耳朵先画，脸再盖上耳根；粗描边 + 圆角折点保持软萌 */}
       <path
-        d="M 28 44 L 13 11 L 52 30 Z"
+        d="M 16 12
+           C 12 22 11 34 13 46
+           C 10 58 11 72 20 85
+           C 30 99 44 107 60 107
+           C 76 107 90 99 100 85
+           C 109 72 110 58 107 46
+           C 109 34 108 22 104 12
+           C 94 21 82 27 75 31
+           C 70 25 65 24 60 24
+           C 55 24 50 25 45 31
+           C 38 27 28 21 16 12 Z"
         fill="#FFFDF2"
         stroke="#3A3226"
         strokeWidth="4"
         strokeLinejoin="round"
       />
-      <path
-        d="M 92 44 L 107 11 L 68 30 Z"
-        fill="#FFFDF2"
-        stroke="#3A3226"
-        strokeWidth="4"
-        strokeLinejoin="round"
-      />
-      <ellipse cx="60" cy="72" rx="46" ry="42" fill="#FFFDF2" stroke="#3A3226" strokeWidth="4" />
       {/* 大圆黑点眼（无高光无眼白，参考贴纸画法） */}
-      <circle cx="44" cy="68" r="6.5" fill="#2A2520" />
-      <circle cx="76" cy="68" r="6.5" fill="#2A2520" />
+      <circle cx="44" cy="68" r="7" fill="#2A2520" />
+      <circle cx="76" cy="68" r="7" fill="#2A2520" />
       {/* ω 形猫嘴 */}
       <path
-        d="M 53 80 Q 56.5 84 60 80 Q 63.5 84 67 80"
+        d="M 52 83 Q 56 87 60 83 Q 64 87 68 83"
         stroke="#3A3226"
         strokeWidth="2"
         fill="none"
@@ -57,11 +59,12 @@ function CatFace({ size = 44 }: { size?: number }) {
         strokeLinejoin="round"
       />
       {/* 浅桃腮红 */}
-      <ellipse cx="29" cy="79" rx="8" ry="5" fill="#F8D8A8" />
-      <ellipse cx="91" cy="79" rx="8" ry="5" fill="#F8D8A8" />
+      <ellipse cx="28" cy="79" rx="9.5" ry="5.5" fill="#F8D8A8" />
+      <ellipse cx="92" cy="79" rx="9.5" ry="5.5" fill="#F8D8A8" />
       {/* 每侧三根扇形小胡须 */}
       <path
-        d="M 16 70 L 4 65 M 15 76 L 2 76 M 16 82 L 4 87 M 104 70 L 116 65 M 105 76 L 118 76 M 104 82 L 116 87"
+        d="M 13 63 L 2 59 M 12 70 L 1 70 M 13 77 L 2 81
+           M 107 63 L 118 59 M 108 70 L 119 70 M 107 77 L 118 81"
         stroke="#3A3226"
         strokeWidth="2"
         strokeLinecap="round"
