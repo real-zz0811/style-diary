@@ -309,7 +309,11 @@ function FortuneModal({ onClose, onGoWorkshop }: { onClose: () => void; onGoWork
                   className="w-full px-4 py-3 flex items-center justify-between text-left hover:bg-[#F5F0E8] transition-colors"
                 >
                   <span className="text-sm text-[#2C2C2C]">{city.name}</span>
-                  <span className="text-xs text-[#2C2C2C]/40">{city.admin1}</span>
+                  <span className="text-xs text-[#2C2C2C]/40">
+                    {city.country && city.country !== '中国'
+                      ? `${city.admin1} · ${city.country}`
+                      : city.admin1}
+                  </span>
                 </button>
               ))}
             </div>

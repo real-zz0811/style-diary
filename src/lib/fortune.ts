@@ -115,21 +115,27 @@ export async function fetchWeather(
 export interface CityCandidate {
   name: string;
   admin1: string;
+  /** 国家名（中国以外时列表会显示，避免同名城市歧义） */
+  country: string;
   latitude: number;
   longitude: number;
 }
 
+/** GeoNames 只收录人口 10 万以上的「真城市」；村庄级同名小地名全部滤掉 */
+const CITY_MIN_POPULATION = 100_000;
+
 export async function searchCity(query: string): Promise<CityCandidate[]> {
   try {
+    // 多取一些（20 条），在本地按人口过滤后再截前 8 条
     const url =
       `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(query)}` +
-      '&count=8&language=zh&format=json';
+      '&count=20&language=zh&format=json';
     const response = await fetch(url);
     if (!response.ok) return [];
     const data = await response.json();
     if (!Array.isArray(data?.results)) return [];
 
-    return data.results
+    const all = data.results
       .filter(
         (r: Record<string, unknown>) =>
           typeof r.latitude === 'number' && typeof r.longitude === 'number'
@@ -137,9 +143,27 @@ export async function searchCity(query: string): Promise<CityCandidate[]> {
       .map((r: Record<string, unknown>) => ({
         name: String(r.name ?? ''),
         admin1: String(r.admin1 ?? ''),
+        country: String(r.country ?? ''),
         latitude: r.latitude as number,
         longitude: r.longitude as number,
+        population: typeof r.population === 'number' ? r.population : 0,
       }));
+
+    // 搜「上海」会带出云南/浙江的同名村庄（GeoNames 收录到村一级）：
+    // 按人口过滤 + 降序排序，重名大城市永远排最前；
+    // 全被滤掉时（比如搜到国外小城或无人口数据）退回原列表兜底
+    const cities = all.filter((r) => r.population >= CITY_MIN_POPULATION);
+    const picked = (cities.length > 0 ? cities : all)
+      .sort((a, b) => b.population - a.population)
+      .slice(0, 8);
+
+    return picked.map(({ name, admin1, country, latitude, longitude }) => ({
+      name,
+      admin1,
+      country,
+      latitude,
+      longitude,
+    }));
   } catch {
     return [];
   }
