@@ -68,6 +68,8 @@ export function InspirationWallPage() {
 
   // 长按 / 右键删除：先弹确认框，确认后再删记录并清理云端图片
   const [deleteTarget, setDeleteTarget] = useState<Inspiration | null>(null);
+  // 搭配方案长图放大预览（与搭配工坊/衣橱同一交互：点击看大图，点击遮罩关闭）
+  const [proposalLightbox, setProposalLightbox] = useState<string | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState('');
 
@@ -353,11 +355,9 @@ export function InspirationWallPage() {
       <div className="px-6 py-5 flex items-center justify-between">
         <div>
           <h2 className="font-serif text-2xl text-[#2C2C2C]">灵感墙</h2>
-          <p className="mt-1 text-xs text-[#2C2C2C]/35">记录你感兴趣的穿搭</p>
+          <p className="mt-1 text-xs text-[#2C2C2C]/35">记录你感兴趣的灵感</p>
           {inspirations.length > 0 && (
-            <p className="mt-0.5 text-xs text-[#2C2C2C]/35">
-              点击卡片翻面看 AI 点评，长按图片（电脑上可右键）可删除
-            </p>
+            <p className="mt-0.5 text-xs text-[#2C2C2C]/35">点击卡片查看相似风格</p>
           )}
         </div>
         <button
@@ -564,6 +564,7 @@ export function InspirationWallPage() {
                       key={index}
                       proposal={proposal}
                       onDelete={() => handleDeleteProposal(index)}
+                      onOpen={() => setProposalLightbox(proposal.compositeDataUrl)}
                     />
                   ))}
                 </div>
@@ -592,6 +593,28 @@ export function InspirationWallPage() {
               </>
             )}
           </div>
+        </div>
+      )}
+
+      {/* 搭配方案长图放大预览（与搭配工坊/衣橱同一交互） */}
+      {proposalLightbox && (
+        <div
+          className="fixed inset-0 z-50 bg-black/90 flex items-center justify-center p-6"
+          onClick={() => setProposalLightbox(null)}
+        >
+          <button
+            type="button"
+            className="absolute top-6 right-6 w-10 h-10 rounded-full bg-white/10 flex items-center justify-center"
+            onClick={() => setProposalLightbox(null)}
+          >
+            <X className="w-5 h-5 text-white" strokeWidth={1.5} />
+          </button>
+          <img
+            src={proposalLightbox}
+            alt="搭配方案大图"
+            className="max-w-full max-h-full rounded-lg shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          />
         </div>
       )}
 
@@ -847,9 +870,12 @@ function InspirationCard({
 function ProposalCard({
   proposal,
   onDelete,
+  onOpen,
 }: {
   proposal: ProposalView;
   onDelete: () => void;
+  /** 点击图片放大看细节（轮播缩略图太小看不全长图） */
+  onOpen: () => void;
 }) {
   // 删除模式：长按（或右键）开始摇晃并出现叉；点叉删除，点卡片本体取消
   const [wobbling, setWobbling] = useState(false);
@@ -865,9 +891,11 @@ function ProposalCard({
           wobbling ? 'wobble' : ''
         }`}
         onClick={() => {
-          // 长按刚触发完的残余 click 吞掉；摇晃中点击本体 = 取消删除
+          // 长按刚触发完的残余 click 吞掉；摇晃中点击本体 = 取消删除；
+          // 平时点击 = 放大看大图（与衣橱/工坊的「点开看大图」同一交互）
           if (shouldSuppressClick()) return;
           if (wobbling) setWobbling(false);
+          else onOpen();
         }}
       >
         <img
