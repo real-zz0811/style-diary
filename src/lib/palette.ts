@@ -542,6 +542,17 @@ export async function getPaletteWithAnalysis(imageUrl: string): Promise<PaletteA
 }
 
 /**
+ * 只取 AI 点评的懒补齐入口（灵感卡翻转时触发）：
+ * 一次 AI 调用返回色名 + 点评，这里只取点评——色板已有则不动
+ * （缺哪个补哪个，不覆盖既有数据）。任何失败返回 null，
+ * 由界面显示兜底文案（降级有可见信号）。
+ */
+export async function getOutfitAnalysis(imageUrl: string): Promise<string | null> {
+  const ai = await requestOutfitAnalysis(imageUrl);
+  return ai && ai.analysis !== '' ? ai.analysis : null;
+}
+
+/**
  * 只取色板的兼容入口（懒补齐等旧调用方）：
  * 内部同样会拿到点评，但不返回——需要点评请用 getPaletteWithAnalysis。
  */

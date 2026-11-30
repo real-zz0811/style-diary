@@ -1,11 +1,11 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Loader2, Plus, Sparkles, Search, X } from 'lucide-react';
 import { Modal } from '../components/Modal';
 import { ImageUpload } from '../components/ImageUpload';
 import { useInspirationsCloud } from '../hooks/useCloudData';
 import { useLongPress } from '../hooks/useLongPress';
 import { generateId } from '../lib/id';
-import { colorChipHex, colorChipOrder, getPaletteWithAnalysis } from '../lib/palette';
+import { colorChipHex, colorChipOrder, getOutfitAnalysis, getPaletteWithAnalysis } from '../lib/palette';
 import type { Inspiration, PaletteColor } from '../types';
 
 export function InspirationWallPage() {
@@ -31,6 +31,8 @@ export function InspirationWallPage() {
 
   // 老数据懒补齐的去重记录：每张图每个会话只试一次，避免失败循环
   const backfillTriedRef = useRef<Set<string>>(new Set());
+  // 翻转触发的点评懒补齐：同样每张每会话只试一次（与色板补齐分开计）
+  const analysisTriedRef = useRef<Set<string>>(new Set());
 
   // 长按 / 右键删除：先弹确认框，确认后再删记录并清理云端图片
   const [deleteTarget, setDeleteTarget] = useState<Inspiration | null>(null);
@@ -78,6 +80,26 @@ export function InspirationWallPage() {
     };
     void runBackfill();
   }, [inspirations, isLoading, update]);
+
+  /**
+   * 灵感卡翻到背面且缺点评时触发：一次 AI 调用只补 analysis
+   * （色板已有则不动——缺哪个补哪个）。每张每会话只试一次；
+   * 返回是否拿到了点评，失败时卡片显示兜底文案（降级有可见信号）。
+   */
+  const handleRequestAnalysis = useCallback(
+    async (item: Inspiration): Promise<boolean> => {
+      if (analysisTriedRef.current.has(item.id)) return Boolean(item.analysis);
+      analysisTriedRef.current.add(item.id);
+
+      const analysis = await getOutfitAnalysis(item.imageUrl);
+      if (analysis) {
+        void update(item.id, { analysis });
+        return true;
+      }
+      return false;
+    },
+    [update]
+  );
 
   const handleSave = async () => {
     if (!formData.imageUrl || isSaving) return;
@@ -178,7 +200,9 @@ export function InspirationWallPage() {
           <h2 className="font-serif text-2xl text-[#2C2C2C]">灵感墙</h2>
           <p className="mt-1 text-xs text-[#2C2C2C]/35">记录你感兴趣的穿搭</p>
           {inspirations.length > 0 && (
-            <p className="mt-0.5 text-xs text-[#2C2C2C]/35">长按图片（电脑上可右键）可删除</p>
+            <p className="mt-0.5 text-xs text-[#2C2C2C]/35">
+              点击卡片翻面看 AI 点评，长按图片（电脑上可右键）可删除
+            </p>
           )}
         </div>
         <button
@@ -294,6 +318,7 @@ export function InspirationWallPage() {
                     query={query}
                     activeColor={activeColor}
                     onRequestDelete={handleRequestDelete}
+                    onRequestAnalysis={handleRequestAnalysis}
                   />
                 ))}
               </div>
@@ -307,6 +332,7 @@ export function InspirationWallPage() {
                     query={query}
                     activeColor={activeColor}
                     onRequestDelete={handleRequestDelete}
+                    onRequestAnalysis={handleRequestAnalysis}
                   />
                 ))}
               </div>
@@ -399,6 +425,7 @@ function InspirationCard({
   query,
   activeColor,
   onRequestDelete,
+  onRequestAnalysis,
 }: {
   item: Inspiration;
   index: number;
@@ -407,13 +434,34 @@ function InspirationCard({
   /** 当前选中的色点筛选，用于高亮该颜色的色段 */
   activeColor: string | null;
   onRequestDelete: (item: Inspiration) => void;
+  /** 翻到背面且缺点评时由卡片调用；返回是否拿到了点评 */
+  onRequestAnalysis: (item: Inspiration) => Promise<boolean>;
 }) {
+  // 点击翻面：正面看图，背面看 AI 点评；再点一下翻回
+  const [flipped, setFlipped] = useState(false);
+  // 「照着搭一套」点击后的占位提示（搭配生成本身下一轮上线）
+  const [showComingSoon, setShowComingSoon] = useState(false);
+  // 点评懒补齐状态：idle → loading →（失败）failed，本次会话不再重试
+  const [analysisState, setAnalysisState] = useState<'idle' | 'loading' | 'failed'>('idle');
+
   // Alternate between different aspect ratios for masonry effect
   const aspectRatios = ['3/4', '4/5', '1/1', '4/3'];
   const aspectRatio = aspectRatios[index % aspectRatios.length];
 
   // 手机长按图片、电脑右键图片，都会打开删除确认框
-  const { longPressProps } = useLongPress({ onTrigger: () => onRequestDelete(item) });
+  const { longPressProps, shouldSuppressClick } = useLongPress({
+    onTrigger: () => onRequestDelete(item),
+  });
+
+  // 翻到背面且还没有点评：发起一次懒补齐（AI 出文案，不动已有色板）
+  useEffect(() => {
+    if (!flipped || item.analysis || analysisState !== 'idle') return;
+    setAnalysisState('loading');
+    void onRequestAnalysis(item).then((ok) => {
+      // 成功时 update 会带来新的 item.analysis；失败保持 failed 显示兜底
+      if (!ok) setAnalysisState('failed');
+    });
+  }, [flipped, item, analysisState, onRequestAnalysis]);
 
   // 色段命中 = 搜索词包含该色名（或反之），或正按该色名做色点筛选
   const isSegmentHit = (color: PaletteColor): boolean => {
@@ -422,42 +470,127 @@ function InspirationCard({
     return color.name.includes(query) || query.includes(color.name);
   };
 
+  // 兜底点评：AI 没给时用色板拼一句速览（确定性算法兜底，降级有可见信号）
+  const fallbackAnalysis = (() => {
+    const names = (item.palette ?? []).map((color) => color.name);
+    if (names.length === 0) return null;
+    if (names.length === 1) return `这套穿搭的主色是${names[0]}。`;
+    const main = names.slice(0, 2).join('与');
+    const accents = names.slice(2).join('、');
+    return `这套穿搭的主色是${main}${accents ? `，${accents}作点缀` : ''}。`;
+  })();
+
+  const handleSceneClick = () => {
+    // 长按删除抬手后浏览器补发的 click，吞掉，避免顺手翻面
+    if (shouldSuppressClick()) return;
+    const next = !flipped;
+    setFlipped(next);
+    if (!next) setShowComingSoon(false);
+  };
+
   return (
-    <div className="bg-[#F5F0E8] rounded-xl overflow-hidden">
-      <div
-        {...longPressProps}
-        className={`longpress-area overflow-hidden aspect-[${aspectRatio}]`}
-        style={{ aspectRatio }}
-      >
-        <img
-          src={item.imageUrl}
-          alt={item.note || '灵感'}
-          draggable={false}
-          className="w-full h-full object-cover"
-        />
-      </div>
-
-      {/* 主色条：宽度按占比分段（色卡即配色档案），搜索/筛选命中时该段描边高亮 */}
-      {item.palette && item.palette.length > 0 && (
-        <div className="flex h-2.5" aria-label="主色调">
-          {item.palette.map((color, i) => (
-            <div
-              key={i}
-              style={{ width: `${Math.round(color.ratio * 100)}%`, background: color.hex }}
-              className={isSegmentHit(color) ? 'ring-2 ring-inset ring-[#2C2C2C]/60' : undefined}
-              title={color.name}
+    <div
+      className="flip-scene bg-[#F5F0E8] rounded-xl overflow-hidden cursor-pointer"
+      onClick={handleSceneClick}
+    >
+      <div className={`flip-inner ${flipped ? 'flipped' : ''}`}>
+        {/* 正面：原图 + 主色条 + 备注（占正常文档流，决定卡片高度） */}
+        <div className="flip-face">
+          <div
+            {...longPressProps}
+            className="longpress-area overflow-hidden"
+            style={{ aspectRatio }}
+          >
+            <img
+              src={item.imageUrl}
+              alt={item.note || '灵感'}
+              draggable={false}
+              className="w-full h-full object-cover"
             />
-          ))}
-        </div>
-      )}
+          </div>
 
-      {item.note && (
-        <div className="px-3 py-2.5">
-          <p className="text-sm text-[#2C2C2C] leading-relaxed line-clamp-2">
-            {item.note}
-          </p>
+          {/* 主色条：宽度按占比分段（色卡即配色档案），搜索/筛选命中时该段描边高亮 */}
+          {item.palette && item.palette.length > 0 && (
+            <div className="flex h-2.5" aria-label="主色调">
+              {item.palette.map((color, i) => (
+                <div
+                  key={i}
+                  style={{ width: `${Math.round(color.ratio * 100)}%`, background: color.hex }}
+                  className={isSegmentHit(color) ? 'ring-2 ring-inset ring-[#2C2C2C]/60' : undefined}
+                  title={color.name}
+                />
+              ))}
+            </div>
+          )}
+
+          {item.note && (
+            <div className="px-3 py-2.5">
+              <p className="text-sm text-[#2C2C2C] leading-relaxed line-clamp-2">
+                {item.note}
+              </p>
+            </div>
+          )}
         </div>
-      )}
+
+        {/* 背面：AI 点评 + 主色点 + 呼吸提示（点击提示不翻面，点其余区域翻回正面） */}
+        <div className="flip-face flip-face-back bg-[#FAF7F0] flex flex-col">
+          <div className="flex-1 min-h-0 flex items-center justify-center px-5 py-4">
+            <div className="max-h-full overflow-y-auto">
+              {item.analysis ? (
+                <p className="text-[13px] text-[#2C2C2C]/85 leading-relaxed text-center">
+                  {item.analysis}
+                </p>
+              ) : analysisState === 'loading' ? (
+                <div className="flex flex-col items-center gap-2">
+                  <Loader2 className="w-4 h-4 text-[#2C2C2C]/30 animate-spin" strokeWidth={1.5} />
+                  <p className="text-xs text-[#2C2C2C]/40">AI 点评生成中…</p>
+                </div>
+              ) : (
+                <div className="flex flex-col items-center gap-1.5 text-center">
+                  <p className="text-[13px] text-[#2C2C2C]/60 leading-relaxed">
+                    {fallbackAnalysis ?? 'AI 点评暂不可用'}
+                  </p>
+                  {fallbackAnalysis && (
+                    <p className="text-[10px] text-[#2C2C2C]/35">AI 点评暂不可用 · 以上为色板速览</p>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* 主色点：与正面色条同源，翻面也能对上颜色 */}
+          {item.palette && item.palette.length > 0 && (
+            <div className="flex justify-center gap-1.5 px-4 mb-2">
+              {item.palette.map((color, i) => (
+                <span
+                  key={i}
+                  className="w-3 h-3 rounded-full"
+                  style={{ background: color.hex }}
+                  title={color.name}
+                />
+              ))}
+            </div>
+          )}
+
+          {/* 呼吸提示：轻微缩放起伏；点击后暂以占位文案示意（生成功能下一轮上线） */}
+          <div className="pb-3.5 flex justify-center">
+            {showComingSoon ? (
+              <p className="text-xs text-[#2C2C2C]/40">搭配生成 · 下一轮上线</p>
+            ) : (
+              <button
+                type="button"
+                className="breathe-hint text-xs text-[#2C2C2C]/70 tracking-widest py-1"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setShowComingSoon(true);
+                }}
+              >
+                照着搭一套
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
     </div>
   );
 }

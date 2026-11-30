@@ -51,3 +51,61 @@
 .animate-slide-up {
   animation: slide-up 0.3s ease-out;
 }
+
+/* ------------------------------------------------------------------
+ * 灵感卡翻转：点一下翻到背面看 AI 点评，再点一下翻回正面。
+ * 外层 .flip-scene 提供透视，.flip-inner 做 3D 旋转，
+ * 正面占正常文档流（决定卡片高度），背面绝对定位铺满。
+ * ------------------------------------------------------------------ */
+.flip-scene {
+  perspective: 1200px;
+}
+
+.flip-inner {
+  position: relative;
+  transform-style: preserve-3d;
+  transition: transform 0.45s cubic-bezier(0.25, 0.4, 0.25, 1);
+}
+
+.flip-inner.flipped {
+  transform: rotateY(180deg);
+}
+
+.flip-face {
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+}
+
+.flip-face-back {
+  position: absolute;
+  inset: 0;
+  transform: rotateY(180deg);
+}
+
+/* 「照着搭一套」呼吸提示：轻微缩放 + 透明度起伏，克制不夸张 */
+@keyframes breathe {
+  0%,
+  100% {
+    transform: scale(1);
+    opacity: 0.55;
+  }
+  50% {
+    transform: scale(1.03);
+    opacity: 0.95;
+  }
+}
+
+.breathe-hint {
+  animation: breathe 2.6s ease-in-out infinite;
+}
+
+/* 尊重系统「减弱动态效果」设置：呼吸停止、翻转瞬时完成 */
+@media (prefers-reduced-motion: reduce) {
+  .breathe-hint {
+    animation: none;
+  }
+
+  .flip-inner {
+    transition: none;
+  }
+}
