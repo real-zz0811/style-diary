@@ -99,6 +99,21 @@
   animation: breathe 2.6s ease-in-out infinite;
 }
 
+/* 悬浮宠物「签签」的呼吸：只有缩放起伏，不动透明度（头像忽隐忽现像闹鬼） */
+@keyframes breathe-pet {
+  0%,
+  100% {
+    transform: scale(1);
+  }
+  50% {
+    transform: scale(1.06);
+  }
+}
+
+.breathe-pet {
+  animation: breathe-pet 2.8s ease-in-out infinite;
+}
+
 /* 搭配方案卡删除模式：长按后左右轻晃 + 右上角出现叉 */
 @keyframes wobble {
   0%,
@@ -119,7 +134,8 @@
 
 /* 尊重系统「减弱动态效果」设置：呼吸停止、翻转瞬时完成 */
 @media (prefers-reduced-motion: reduce) {
-  .breathe-hint {
+  .breathe-hint,
+  .breathe-pet {
     animation: none;
   }
 

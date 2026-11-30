@@ -176,9 +176,10 @@ AI 功能有**两个**，共用同一个 DeepSeek Key 和「每账号每日 50 �
    npx supabase functions deploy classify-clothing
    npx supabase functions deploy extract-palette
    npx supabase functions deploy propose-outfit
+   npx supabase functions deploy daily-fortune
    ```
 
-   然后回到 Supabase 控制台 → **SQL Editor**，把 `supabase/schema.sql` **全文重跑一遍**（脚本可重复执行，本次新增的是 `ai_usage` 计数表和 inspirations 的 `palette`/`analysis` 列、clothing 的 `attributes` 列，原有数据不受影响）。
+   然后回到 Supabase 控制台 → **SQL Editor**，把 `supabase/schema.sql` **全文重跑一遍**（脚本可重复执行，本次新增的是 `ai_usage` 计数表、inspirations 的 `palette`/`analysis` 列、clothing 的 `attributes` 列，以及签签的 `fortune_profile`/`daily_fortune` 两张表，原有数据不受影响）。
 
 **验证（录入）**：`npm run dev` 打开本地 → 登录 → 衣橱添加单品 → 传一张衣服照片 → 分类按钮区域出现「AI 识别中…」，两三秒后变成「AI 已识别，点击可修改」，且分类已预选。
 
@@ -186,13 +187,15 @@ AI 功能有**两个**，共用同一个 DeepSeek Key 和「每账号每日 50 �
 
 **验证（翻面与搭配）**：灵感墙点一下卡片翻到背面 → 显示一段 AI 穿搭点评（没有点评会先「生成中…」，失败显示色板速览兜底）→ 点背面的「照着搭一套」→ 底部弹出 1~3 套组合的横滑轮播（长按可删掉不想要的，剩下的点「保存到工坊」进历史搭配）。衣橱为空时提示先去添加单品。
 
+**验证（签签）**：任意页面右下角出现一只会呼吸的悬浮猫头 → 点开后第一次是「签签」的对话式建档（选城市 → 选生日，星座会实时预览）→ 之后每次点击直接弹出今日穿搭签（星座 + 幸运色 + 签文 + 匹配到的衣橱单品；衣橱里没有幸运色单品时显示种草版）。签文带「仅为娱乐，请理性看待」的小字。AI 不可用时自动回退算法签（功能不中断，颜色和签文由本地种子随机生成，同一天结果不变）。
+
 如果一直停在「识别中」或没出现任何标记（静默回退了手动），到浏览器控制台看 warning 日志，或检查：
 
-- `npx supabase functions list` 里有没有 `classify-clothing`、`extract-palette` 和 `propose-outfit`；
+- `npx supabase functions list` 里有没有 `classify-clothing`、`extract-palette`、`propose-outfit` 和 `daily-fortune`；
 - secrets 是否 set 成功（命令会有输出）；
-- schema.sql 是否执行过（报错会提示 `ai_usage` 或 `palette` 列不存在）。
+- schema.sql 是否执行过（报错会提示 `ai_usage`、`palette` 列或 `fortune_profile` 表不存在）。
 
-**成本护栏**（已内建，不用配置）：三个函数都校验登录态、只处理调用者自己 Storage 目录下的图片、每账号每天合计最多 50 次。想调整上限，改函数顶部 `supabase/functions/*/index.ts` 的 `DAILY_LIMIT` 后重新 deploy 即可。
+**成本护栏**（已内建，不用配置）：四个函数都校验登录态、只处理调用者自己 Storage 目录下的图片（`daily-fortune` 无图片输入，仅校验登录态与限额）、每账号每天合计最多 50 次。想调整上限，改函数顶部 `supabase/functions/*/index.ts` 的 `DAILY_LIMIT` 后重新 deploy 即可。签签本身另有「一天一签」设计：当天已生成过就直接读库，不重复调 AI。
 
 ---
 

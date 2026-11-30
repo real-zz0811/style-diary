@@ -205,3 +205,50 @@ create policy "style_diary_images_delete" on storage.objects
     bucket_id = 'style-diary'
     and (storage.foldername(name))[1] = auth.uid()::text
   );
+
+-- ------------------------------------------------------------
+-- 8. 签签 · 用户档案与每日穿搭签
+--    fortune_profile：首次点击猫头时对话式建档（生日 + 所在城市），
+--    生日在应用里算出星座（确定性算法），城市坐标用于查天气。
+--    daily_fortune：每人每天一条签（幸运色 + 签文 + 天气快照 +
+--    推荐单品 id），当天重复点击读缓存不再调 AI。
+-- ------------------------------------------------------------
+create table if not exists public.fortune_profile (
+  user_id   uuid primary key references auth.users (id) on delete cascade,
+  birthday  text not null check (birthday ~ '^[0-9]{2}-[0-9]{2}$'), -- 'MM-DD'
+  zodiac    text not null,
+  city_name text not null,
+  city_lat  double precision not null,
+  city_lon  double precision not null,
+  updated_at timestamptz not null default now()
+);
+
+alter table public.fortune_profile enable row level security;
+
+drop policy if exists "fortune_profile_own" on public.fortune_profile;
+create policy "fortune_profile_own" on public.fortune_profile
+  for all
+  using (auth.uid() = user_id)
+  with check (auth.uid() = user_id);
+
+create table if not exists public.daily_fortune (
+  user_id     uuid not null references auth.users (id) on delete cascade,
+  day         date not null,
+  lucky_color text not null,
+  copy        text not null,
+  weather     text,
+  item_id     text,
+  created_at  timestamptz not null default now(),
+  primary key (user_id, day)
+);
+
+create index if not exists daily_fortune_user_idx
+  on public.daily_fortune (user_id, day desc);
+
+alter table public.daily_fortune enable row level security;
+
+drop policy if exists "daily_fortune_own" on public.daily_fortune;
+create policy "daily_fortune_own" on public.daily_fortune
+  for all
+  using (auth.uid() = user_id)
+  with check (auth.uid() = user_id);

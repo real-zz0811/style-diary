@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from 'react';
 import { Loader2, LogOut, Settings } from 'lucide-react';
 import { BottomNavigation, TabId } from './components/BottomNavigation';
+import { FortunePet } from './components/FortunePet';
 import { LegacyMigrationBanner } from './components/LegacyMigrationBanner';
 import { WardrobePage } from './pages/WardrobePage';
 import { OutfitWorkshopPage } from './pages/OutfitWorkshopPage';
@@ -91,6 +92,9 @@ function DiaryApp() {
       </main>
 
       <BottomNavigation activeTab={activeTab} onTabChange={setActiveTab} />
+
+      {/* 签签：常驻右下角的穿搭灵感小猫，点击抽今日穿搭签 */}
+      <FortunePet onGoWorkshop={() => setActiveTab('outfit')} />
     </div>
   );
 }
