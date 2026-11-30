@@ -236,9 +236,6 @@ export function WardrobePage() {
       <div className="px-6 py-5 flex items-center justify-between">
         <div>
           <h2 className="font-serif text-2xl text-[#2C2C2C]">我的衣橱</h2>
-          {clothing.length > 0 && (
-            <p className="mt-1 text-xs text-[#2C2C2C]/35">长按图片（电脑上可右键）可删除</p>
-          )}
         </div>
         <button
           onClick={() => setIsModalOpen(true)}

@@ -24,24 +24,48 @@ import {
  * 当天已生成过则直接读库，不再调 AI。
  * ------------------------------------------------------------------ */
 
-/** 签签的猫脸（头像 / 卡片 / 引导页共用同一个形象） */
+/** 签签的猫脸（头像 / 卡片 / 引导页共用同一个形象）——kawaii 贴纸风：奶白圆脸 + 粗深棕描边 */
 function CatFace({ size = 44 }: { size?: number }) {
   return (
-    <svg viewBox="0 0 48 48" width={size} height={size} aria-hidden="true">
-      <path d="M 12 17 L 9.5 4 L 20 10.5 Z" fill="#FFFFFF" stroke="#D3D1C7" strokeWidth="1.2" />
-      <path d="M 36 17 L 38.5 4 L 28 10.5 Z" fill="#FFFFFF" stroke="#D3D1C7" strokeWidth="1.2" />
-      <circle cx="24" cy="27" r="17" fill="#FFFFFF" stroke="#D3D1C7" strokeWidth="1.2" />
-      <circle cx="18.5" cy="25" r="1.8" fill="#2C2C2C" />
-      <circle cx="29.5" cy="25" r="1.8" fill="#2C2C2C" />
+    <svg viewBox="0 0 120 120" width={size} height={size} aria-hidden="true">
+      {/* 耳朵先画，脸再盖上耳根；粗描边 + 圆角折点保持软萌 */}
       <path
-        d="M 22.4 30 Q 24 31.8 25.6 30"
-        stroke="#2C2C2C"
-        strokeWidth="1.2"
+        d="M 28 44 L 13 11 L 52 30 Z"
+        fill="#FFFDF2"
+        stroke="#3A3226"
+        strokeWidth="4"
+        strokeLinejoin="round"
+      />
+      <path
+        d="M 92 44 L 107 11 L 68 30 Z"
+        fill="#FFFDF2"
+        stroke="#3A3226"
+        strokeWidth="4"
+        strokeLinejoin="round"
+      />
+      <ellipse cx="60" cy="72" rx="46" ry="42" fill="#FFFDF2" stroke="#3A3226" strokeWidth="4" />
+      {/* 大圆黑点眼（无高光无眼白，参考贴纸画法） */}
+      <circle cx="44" cy="68" r="6.5" fill="#2A2520" />
+      <circle cx="76" cy="68" r="6.5" fill="#2A2520" />
+      {/* ω 形猫嘴 */}
+      <path
+        d="M 53 80 Q 56.5 84 60 80 Q 63.5 84 67 80"
+        stroke="#3A3226"
+        strokeWidth="2"
         fill="none"
         strokeLinecap="round"
+        strokeLinejoin="round"
       />
-      <ellipse cx="13.5" cy="30" rx="2.6" ry="1.6" fill="#F4C0D1" opacity="0.7" />
-      <ellipse cx="34.5" cy="30" rx="2.6" ry="1.6" fill="#F4C0D1" opacity="0.7" />
+      {/* 浅桃腮红 */}
+      <ellipse cx="29" cy="79" rx="8" ry="5" fill="#F8D8A8" />
+      <ellipse cx="91" cy="79" rx="8" ry="5" fill="#F8D8A8" />
+      {/* 每侧三根扇形小胡须 */}
+      <path
+        d="M 16 70 L 4 65 M 15 76 L 2 76 M 16 82 L 4 87 M 104 70 L 116 65 M 105 76 L 118 76 M 104 82 L 116 87"
+        stroke="#3A3226"
+        strokeWidth="2"
+        strokeLinecap="round"
+      />
     </svg>
   );
 }
@@ -66,7 +90,7 @@ export function FortunePet({ onGoWorkshop }: { onGoWorkshop: () => void }) {
         aria-label="签签 · 今日穿搭签"
         title="签签 · 今日穿搭签"
         onClick={() => setOpen(true)}
-        className={`fixed right-4 bottom-20 z-30 w-14 h-14 rounded-full bg-white shadow-md border border-[#2C2C2C]/5 flex items-center justify-center transition-transform hover:scale-105 ${
+        className={`fixed right-4 bottom-20 z-30 w-14 h-14 rounded-full bg-[#F5F0E8] shadow-md border border-[#2C2C2C]/5 flex items-center justify-center transition-transform hover:scale-105 ${
           open ? '' : 'breathe-pet'
         }`}
       >

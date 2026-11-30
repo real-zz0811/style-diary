@@ -299,8 +299,7 @@ export function OutfitWorkshopPage() {
       {/* History */}
       {savedOutfits.length > 0 && (
         <div className="px-4 mt-8 pb-6">
-          <h3 className="text-sm font-medium text-[#2C2C2C]">历史搭配记录</h3>
-          <p className="mt-1 mb-3 text-xs text-[#2C2C2C]/35">长按图片（电脑上可右键）可删除</p>
+          <h3 className="text-sm font-medium text-[#2C2C2C] mb-3">历史搭配记录</h3>
           <div className="grid grid-cols-3 gap-3">
             {savedOutfits.map((outfit) => (
               <OutfitHistoryCard
