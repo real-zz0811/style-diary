@@ -168,8 +168,9 @@ export function InspirationWallPage() {
       <div className="px-6 py-5 flex items-center justify-between">
         <div>
           <h2 className="font-serif text-2xl text-[#2C2C2C]">灵感墙</h2>
+          <p className="mt-1 text-xs text-[#2C2C2C]/35">记录你感兴趣的穿搭</p>
           {inspirations.length > 0 && (
-            <p className="mt-1 text-xs text-[#2C2C2C]/35">长按图片（电脑上可右键）可删除</p>
+            <p className="mt-0.5 text-xs text-[#2C2C2C]/35">长按图片（电脑上可右键）可删除</p>
           )}
         </div>
         <button
