@@ -4,7 +4,7 @@
 
 **一个帮助你找到适配风格的在线穿搭日记本**
 
-拍照存单品（AI 自动识别）→ 搜衣服、搜颜色 → 拼成一张杂志感的搭配长图 → 收集灵感参考（自动提取主色）
+拍照存单品（AI 自动识别，支持批量导入）→ 搜衣服、搜颜色 → 拼一张杂志感的搭配长图 → 收集灵感参考（翻卡看 AI 点评、照着搭一套）→ 每天抽一支穿搭签
 
 数据跟着账号走，不跟着设备走
 
@@ -48,7 +48,10 @@
 | 模块 | 能力 | 几个刻意的设计 |
 | --- | --- | --- |
 | **衣橱** | 上传单品，分类为 上装 / 下装 / 鞋子 / 配饰（配饰再分上身、下身）；**搜索框**：按名称/分类即时过滤，并借道召回含命中单品的搭配长图 | 上传即压缩后上云，数据库只存 URL，不存二进制；搜索在客户端内存完成——零延迟、零后端压力 |
-| **AI 辅助录入** | 图片上传后自动识别**分类 / 配饰位置 / 建议名称**，一键预选预填 | 只做「建议」不做「裁决」：结果随时可改；识别失败**静默回退手动**，绝不阻断录入 |
+| **AI 辅助录入** | 图片上传后自动识别**分类 / 配饰位置 / 建议名称 + 扩展属性**（颜色/版型/面料/风格），一键预选预填 | 只做「建议」不做「裁决」：结果随时可改；识别失败**静默回退手动**，绝不阻断录入 |
+| **批量导入** | 衣橱页一次选最多 **20 张**，自动上传 + AI 识别（并发 3），然后**逐张快速确认**——名称和分类已预填，扫一眼改一下即可 | AI 失败不阻塞（那张图手动补）；**跳过即清理已上传的云端图**，不留孤儿文件；处理中不可关弹窗，中途退出自动丢弃剩余 |
+| **照着搭一套** | 灵感墙卡片点击**翻面**看 AI 穿搭点评（配色/廓形/氛围/场景，不套模板）→ 点「照着搭一套」→ AI 从**你的衣橱**里组 1~3 套贴近该灵感的搭配，横滑轮播预览（长按删掉不想要的），一键保存到工坊 | **服务端 + 前端双重白名单校验**：AI 报出的单品 ID 必须真在你的衣橱且类别匹配槽位，幻觉方案整套丢弃；点评缺失时翻面才触发懒补齐（省 AI 额度）；衣橱里还没有对应单品时给出「缺什么」提示 |
+| **签签 · 每日穿搭签** | 悬浮小猫「签签」：首次点击**对话式建档**（选城市 → 选生日，星座实时预览）；之后每天一支签——星座 + 幸运色 + 小猫签文 + 匹配的衣橱单品（幸运色筛 + 面料贴合当日温度） | 星座、天气（Open-Meteo，免费无密钥）、城市搜索（按人口过滤同名村庄）、单品匹配全是**确定性算法**，AI 只写签文；同一天结果不变（种子随机）；AI 失败回退**算法签**，功能不中断；**一天一签**：当天已生成直接读库，不重复调 AI；带「仅为娱乐，请理性看待」小字 |
 | **搭配工坊** | 3 个主体槽位 + 2 个配饰槽位 → Canvas 合成一张长图 → 保存 | 配饰**绘制在主体图外侧**不遮挡主体；约束「至少 2 件且必须含 1 件主体」；兼容更早的「只有记录没有图」的数据 |
 | **灵感墙** | 双列瀑布流（交替长宽比）+ 文字备注；**主色条**：卡片底部自动提取的色段（宽度 = 颜色占比）；**搜索**：备注 + 色名双通道，12 色点快捷筛选 | 色卡统一「莫兰迪纪律」并黑白豁免，与整墙和谐并列；搜索命中色段描边高亮，确认「为什么被搜出来」 |
 | **账号** | 邮箱密码注册 / 登录，会话持久（关浏览器仍在线） | 开放注册：拿到网址的人自助开通，**账号之间数据硬隔离** |
@@ -150,6 +153,8 @@ const JPEG_QUALITY = 0.85;    // 体积与画质的甜点位
 
 外加一道成本护栏：函数会验证登录态、确认图片属于调用者自己的 Storage 目录（防止被当作免费识图代理），并用 `ai_usage` 表做**每账号每日 50 次**的调用上限，计数由 service role 写入、前端不可篡改。
 
+**批量导入**是这一哲学的放大应用：一次最多 20 张，上传与识别以并发 3 排队（网格里逐张显示上传中/识别中/完成/失败），然后**逐张确认**——AI 预填的名称与分类扫一眼即过，把「换季整理一叠照片」从 N × 30 秒压到选图 + 一分钟确认。两个工程细节：跳过的图会把已上传的云端文件**一并删除**（不留孤儿）；入库走页面传入的 `onAdd`（共用同一数据 Hook 实例），确认一件、衣橱列表实时多一件——这里踩过一个坑：组件自开 Hook 实例会与页面实例状态不同步，入库后列表不刷新。
+
 ### 9. 灵感主色条：四轮实测迭代出来的混合取色
 
 灵感墙的每张卡片底部有一条色卡：**AI 判断这套搭配的主色名，canvas 像素佐证出真实色值与占比，色段宽度 = 颜色占比**。它让"颜色"第一次变成可搜索、可筛选的维度——搜"粉"、点粉色圆点，都能召回卡片。
@@ -170,6 +175,29 @@ const JPEG_QUALITY = 0.85;    // 体积与画质的甜点位
 1. **莫兰迪纪律**。色卡不好看的根因不是颜色选错，是**满饱和 + 同亮度并列**。所以输出规则统一为：色相不动、饱和度封顶 50%、明度收窄 30–75%（黑白豁免——穿搭锚色压灰即失真）。和谐来自纪律，不来自某个颜色。
 2. **佐证机制**。AI 说的颜色必须在像素里找到 ≥1% 的证据才采信，否则宁可不显示——宁可没有，不要带 AI 光环的幻觉颜色。这与亮点 5 的教训同构：静默默认是最坏的失败形态。
 
+### 10. 搭配生成：用白名单把 AI 幻觉挡在两道门外
+
+「照着搭一套」让 AI 看着灵感图、从你的衣橱文字清单（≤40 件，含颜色/版型/面料/风格属性）里组 1~3 套搭配。AI 报出的**单品 ID 是可以幻觉的**——它可能编造一件你根本没有的衣服。防线有两道：
+
+- **服务端校验**（`propose-outfit` Edge Function）：每个槽位的单品 ID 必须 ∈ 提交的衣橱清单、类别/佩戴位置必须匹配槽位、每套 ≥2 件且含 1 件主体——不合规的**整套丢弃**，宁少勿错；
+- **前端二次校验**（`src/lib/proposeOutfit.ts`）：拿到结果后用同一套规则再验一遍，双保险。
+
+组合理由由 AI 自由发挥（可讲配色呼应、廓形平衡、叠穿逻辑），但「用了哪些衣服」永远由算法裁决——与主色条同一哲学：**AI 出语义，算法出确定性**。长图合成复用搭配工坊的 Canvas 逻辑（抽为公共模块 `composeOutfit.ts`）。
+
+### 11. 签签：AI 只写「无真值」的部分
+
+每日穿搭签（悬浮小猫）是情感向留存功能，分工切得非常干净：
+
+| 环节 | 谁做 | 为什么 |
+| --- | --- | --- |
+| 星座 | 前端区间表算法 | 生日是事实，不需要 AI |
+| 天气 | Open-Meteo API（免费无密钥） | 确定性数据，算法管取数 |
+| 城市搜索 | Open-Meteo geocoding + **人口 ≥10 万过滤** | GeoNames 收录到村一级，搜「上海」曾带出云南的同名村庄 |
+| 幸运色 → 单品匹配 | 颜色筛 + 温度贴面料 + **种子随机** | 同一天同用户结果不变（种子 = 用户 + 日期），不依赖穿搭记录频率 |
+| 签文（60 字） | AI（`daily-fortune` Edge Function，小猫口吻） | 运势是娱乐内容，**没有真值**——AI 恰好擅长 |
+
+AI 失败静默回退**算法签**（种子抽色 + 模板句），功能永不中断；当天已生成过直接读 `daily_fortune` 表，**一天一签不重复消耗额度**；签文只说吉不制造焦虑，界面带「仅为娱乐，请理性看待」。
+
 ## 五、架构
 
 ```
@@ -185,8 +213,18 @@ const JPEG_QUALITY = 0.85;    // 体积与画质的甜点位
    │              与录入识别共用每日限额；前端 canvas 像素佐证出真实
    │              hex / 占比（两审制），失败静默回退纯算法
    │
-   ├── 数据 ──► Postgres × 3 表
-   │              clothing / outfits / inspirations（inspirations 含 palette jsonb）
+   ├── 搭配生成 ─► Edge Function propose-outfit（灵感图 + 衣橱清单 → ≤3 套）
+   │              服务端白名单校验防幻觉（单品 ID ∈ 清单 + 槽位匹配），
+   │              前端二次校验；长图合成复用工坊 Canvas 模块
+   │
+   ├── 每日签 ─► Edge Function daily-fortune（星座 + 城市 + 天气 → 幸运色 + 签文）
+   │              无图片输入，仅登录态 + 限额；AI 失败回退算法签
+   │              一天一签：当天已生成直接读库
+   │
+   ├── 数据 ──► Postgres × 6 表
+   │              clothing（含 attributes jsonb）/ outfits / inspirations
+   │              （含 palette jsonb + analysis text）/ fortune_profile /
+   │              daily_fortune / ai_usage
    │              RLS: auth.uid() = user_id   ← 多账号隔离的唯一防线
    │
    └── 图片 ──► Storage 桶 style-diary
@@ -264,6 +302,7 @@ powershell -ExecutionPolicy Bypass -File .\update-online.ps1
 | **老单品名称不含颜色词** | AI 录入上线前的老数据搜「黑」搜不出它们——录入数据质量决定检索上限，属已知边界而非缺陷 |
 | **连不了淘宝 / 唯品会** | 用户研究里呼声最高的需求之一（竞品评论区同样呼声成片），但电商平台没有面向个人开发者的「已购商品」接口——这是行业级的墙。现状「保存图片 → 上传」反而是最干净的路径：电商页截图混着价格、促销角标等杂质，还得裁剪 |
 | **做不了虚拟试穿** | 用户研究高频建议，但虚拟试穿需要生成模型 + GPU 算力 + 单品标准平铺抠图，免费档的成本结构撑不起——知道边界在哪，也是能力 |
+| **签签仅为娱乐** | 星座与运势没有科学依据，签文由 AI 生成、只说吉不制造焦虑，界面明确标注「仅为娱乐，请理性看待」；它提供的是「每天来看一眼」的轻互动，不是决策建议 |
 
 ## 九、项目结构
 
@@ -276,18 +315,23 @@ src/
 │   └── InspirationWallPage.tsx  灵感墙（主色条 + 色名搜索 + 色点筛选 + 懒补齐）
 ├── components/
 │   ├── ImageUpload.tsx          上传（压缩 → 上传云端 → 返回网址）
+│   ├── BatchImportModal.tsx     批量导入（多选 → 自动处理 → 逐张确认）
+│   ├── FortunePet.tsx           签签（悬浮猫头 + 对话式建档 + 每日签卡）
 │   ├── Modal.tsx
 │   ├── BottomNavigation.tsx
 │   └── LegacyMigrationBanner.tsx 提示把旧本地数据导入云端
 ├── contexts/AuthContext.tsx     登录状态管理
 ├── hooks/
-│   ├── useCloudData.ts          云端读写（一套通用 Hook 支撑三张表）
+│   ├── useCloudData.ts          云端读写（一套通用 Hook 支撑全部数据表）
 │   └── useLongPress.ts          长按 / 右键手势（删除入口）
 ├── lib/
 │   ├── supabase.ts              Supabase 客户端
 │   ├── imageStorage.ts          图片压缩、上传、删除
-│   ├── classifyClothing.ts      AI 识别调用（超时兜底 / 失败静默降级）
-│   ├── palette.ts               混合取色（边框先验 / 莫兰迪纪律 / AI 色名像素佐证两审制）
+│   ├── classifyClothing.ts      AI 识别调用（超时兜底 / 失败静默降级 / 属性白名单）
+│   ├── palette.ts               混合取色（边框先验 / 莫兰迪纪律 / 佐证两审制 / AI 点评）
+│   ├── proposeOutfit.ts         搭配生成调用（候选筛选 + 前端二次白名单校验）
+│   ├── composeOutfit.ts         搭配长图 Canvas 合成（工坊/灵感墙共用）
+│   ├── fortune.ts               签签数据层（星座 / 天气 / 城市搜索 / 种子匹配）
 │   ├── migrateLocalData.ts      旧本地数据迁移
 │   ├── authErrors.ts            报错信息中文化
 │   └── id.ts                    记录 id 生成
@@ -295,9 +339,11 @@ src/
 └── types/index.ts               数据类型
 
 supabase/
-├── schema.sql                   建表 + RLS + 存储桶策略 + AI 限额表（可重复执行）
+├── schema.sql                   建表 + RLS + 存储桶策略 + AI 限额表 + 签签两表（可重复执行）
 └── functions/classify-clothing/ Edge Function：AI 识别（密钥与限流都在服务端）
-    functions/extract-palette/   Edge Function：取色色名（与识别共用护栏与限额）
+    functions/extract-palette/   Edge Function：取色色名 + 穿搭点评
+    functions/propose-outfit/    Edge Function：搭配生成（白名单校验防幻觉）
+    functions/daily-fortune/     Edge Function：每日签签文（无图，仅登录态 + 限额）
 docs/screenshots/                首屏截图
 public/                          站点图标与社交预览图（favicon.svg / og-cover.png）
 README-SETUP.md                  配置与维护手册（370 行）
@@ -320,6 +366,9 @@ update-online.ps1                一条命令更新线上版本
 - **Image pipeline**: everything is downscaled to a 1600px long edge / JPEG q0.85 (>90% smaller), with a 5MB + image-only guardrail on the bucket, keeping the free 1GB tier sufficient (~3,000 photos).
 - **AI-assisted input**: on upload, a DeepSeek vision model (called via a Supabase Edge Function that keeps the API key server-side) suggests category / accessory position / item name, pre-filling the form. It only suggests — never decides; any failure degrades silently to manual selection. Guardrails: auth check, own-storage-folder check, 50 calls/user/day cap.
 - **Search & color palette**: in-memory client-side filtering across item names, categories, and outfit members (search a shirt → the outfits that used it come back too). Inspiration cards carry an auto-extracted color bar where segment width = color share: **AI names the colors (12-color whitelist), canvas pixels prove them** (≥1% evidence required, hallucinated colors rejected), all normalized by a Morlandi-style discipline (saturation ≤50%, lightness 30–75%, black/white exempt) — enabling color-dot filtering and color-word search, with a silent fallback to the pure algorithm.
+- **"Dress like this" outfit proposals**: flip an inspiration card for an AI styling commentary, then let the AI assemble 1–3 outfits *from your own wardrobe* — with **double whitelist validation** (server + client: every proposed item ID must exist in the wardrobe and match its slot; hallucinated outfits are dropped whole).
+- **Daily fortune pet**: a floating cat that builds your profile conversationally (city + birthday), then serves one fortune card a day — zodiac, lucky color, and wardrobe-item matching are all deterministic algorithms (seeded randomness: same day, same result), while the AI only writes the 60-char kitty-style copy; failures fall back to an algorithmic fortune, and each day costs at most one AI call (cached in `daily_fortune`).
+- **Batch import**: pick up to 20 photos at once; they upload and classify in a concurrent queue, then you confirm them one by one with AI-prefilled names and categories — turning wardrobe onboarding from N×30s of typing into a one-minute review.
 - **Ship & operate**: one command builds and publishes to production in ~25s, never corrupting the live version on failure; deploys are rollback-able; a 370-line manual lets a non-technical user configure and maintain it.
 
 > Personal project — no license attached yet; the code is shared for reference and portfolio purposes.
