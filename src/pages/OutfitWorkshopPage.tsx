@@ -7,12 +7,15 @@ import { generateId } from '../lib/id';
 import { uploadDataUrl } from '../lib/imageStorage';
 import { useAuth } from '../contexts/AuthContext';
 import {
+  categoryLabels,
+  clothingCategoryOrder,
   getClothingLabel,
   getSlotsForClothing,
   mainSlotKeys,
   outfitSlotLabels,
   outfitSlotOrder,
 } from '../constants/categories';
+import type { ClothingCategory } from '../types';
 import type { OutfitSlotKey } from '../constants/categories';
 import type { Clothing, Outfit } from '../types';
 
@@ -368,6 +371,15 @@ export function OutfitWorkshopPage() {
   // 有长图的历史搭配（更早的数据可能只有记录没有图，这里自动过滤）
   const savedOutfits = outfits.filter((outfit) => outfit.compositeImageUrl);
 
+  // 选择单品区按分类分组显示（只展示有单品的分类），避免所有单品混在一起难挑
+  const groupedClothing: { category: ClothingCategory; items: Clothing[] }[] =
+    clothingCategoryOrder
+      .map((category) => ({
+        category,
+        items: clothing.filter((item) => item.category === category),
+      }))
+      .filter((group) => group.items.length > 0);
+
   return (
     <div className="min-h-full">
       <div className="px-6 py-5">
@@ -449,19 +461,31 @@ export function OutfitWorkshopPage() {
             <p className="text-[#2C2C2C]/50 text-sm">先去衣橱添加一些单品吧</p>
           </div>
         ) : (
-          <div className="grid grid-cols-4 gap-2">
-            {clothing.map((item) => (
-              <button
-                key={item.id}
-                onClick={() => handleItemSelect(item)}
-                className="aspect-square rounded-lg overflow-hidden bg-[#F5F0E8] hover:ring-2 ring-[#2C2C2C]/30 transition-all"
-              >
-                <img
-                  src={item.imageUrl}
-                  alt={item.name}
-                  className="w-full h-full object-cover"
-                />
-              </button>
+          <div className="space-y-5">
+            {groupedClothing.map((group) => (
+              <section key={group.category}>
+                <h4 className="flex items-baseline gap-1.5 mb-2">
+                  <span className="text-sm font-medium text-[#2C2C2C]">
+                    {categoryLabels[group.category]}
+                  </span>
+                  <span className="text-xs text-[#2C2C2C]/35">{group.items.length}</span>
+                </h4>
+                <div className="grid grid-cols-4 gap-2">
+                  {group.items.map((item) => (
+                    <button
+                      key={item.id}
+                      onClick={() => handleItemSelect(item)}
+                      className="aspect-square rounded-lg overflow-hidden bg-[#F5F0E8] hover:ring-2 ring-[#2C2C2C]/30 transition-all"
+                    >
+                      <img
+                        src={item.imageUrl}
+                        alt={item.name}
+                        className="w-full h-full object-cover"
+                      />
+                    </button>
+                  ))}
+                </div>
+              </section>
             ))}
           </div>
         )}
