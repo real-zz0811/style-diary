@@ -2,13 +2,42 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Loader2, Plus, Sparkles, Search, X } from 'lucide-react';
 import { Modal } from '../components/Modal';
 import { ImageUpload } from '../components/ImageUpload';
-import { useInspirationsCloud } from '../hooks/useCloudData';
+import { useClothingCloud, useInspirationsCloud, useOutfitsCloud } from '../hooks/useCloudData';
 import { useLongPress } from '../hooks/useLongPress';
+import { useAuth } from '../contexts/AuthContext';
 import { generateId } from '../lib/id';
+import { uploadDataUrl } from '../lib/imageStorage';
 import { colorChipHex, colorChipOrder, getOutfitAnalysis, getPaletteWithAnalysis } from '../lib/palette';
-import type { Inspiration, PaletteColor } from '../types';
+import { proposeOutfit } from '../lib/proposeOutfit';
+import { composeOutfitDataUrl } from '../lib/composeOutfit';
+import type { OutfitSlots } from '../lib/composeOutfit';
+import type { Inspiration, Outfit, PaletteColor } from '../types';
+
+/** 抽屉里的一套搭配方案（长图已合成为 data URL） */
+interface ProposalView {
+  slots: OutfitSlots;
+  reason: string;
+  compositeDataUrl: string;
+}
+
+type ProposalDrawer = {
+  status: 'idle' | 'generating' | 'ready' | 'error' | 'empty';
+  inspiration: Inspiration | null;
+  proposals: ProposalView[];
+  missing: string;
+  error: string;
+};
+
+const emptyDrawer: ProposalDrawer = {
+  status: 'idle',
+  inspiration: null,
+  proposals: [],
+  missing: '',
+  error: '',
+};
 
 export function InspirationWallPage() {
+  const { user } = useAuth();
   const {
     items: inspirations,
     isLoading,
@@ -17,6 +46,9 @@ export function InspirationWallPage() {
     remove,
     update,
   } = useInspirationsCloud();
+  // 「照着搭一套」需要的两份数据：衣橱候选 + 保存目标（历史搭配记录）
+  const { items: clothing, isLoading: isClothingLoading } = useClothingCloud();
+  const { add: addOutfit } = useOutfitsCloud();
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [formData, setFormData] = useState({
     imageUrl: '',
@@ -100,6 +132,129 @@ export function InspirationWallPage() {
     },
     [update]
   );
+
+  /* ---------------- 「照着搭一套」：生成、删除、保存 ---------------- */
+
+  const [drawer, setDrawer] = useState<ProposalDrawer>(emptyDrawer);
+  const [isSavingProposals, setIsSavingProposals] = useState(false);
+  const [saveProposalError, setSaveProposalError] = useState('');
+
+  /**
+   * 灵感卡背面的「照着搭一套」入口：
+   * 算法筛候选 → AI 组 1~3 套 → 本地 canvas 合成长图 → 抽屉横滑展示。
+   */
+  const handleGenerateOutfits = useCallback(
+    async (inspiration: Inspiration) => {
+      if (drawer.status === 'generating' || isSavingProposals) return;
+
+      if (!user) {
+        setDrawer({ ...emptyDrawer, status: 'error', error: '登录状态已失效，请重新登录' });
+        return;
+      }
+      if (isClothingLoading) {
+        setDrawer({ ...emptyDrawer, status: 'error', error: '衣橱还在读取中，稍等一下再试' });
+        return;
+      }
+      if (clothing.length === 0) {
+        setDrawer({ ...emptyDrawer, status: 'empty', inspiration });
+        return;
+      }
+
+      setDrawer({ ...emptyDrawer, status: 'generating', inspiration });
+      setSaveProposalError('');
+
+      try {
+        const result = await proposeOutfit(inspiration, clothing);
+
+        // 逐套合成长图（纯本地 canvas，不花 AI 额度）；单套合成失败就跳过该套
+        const proposals: ProposalView[] = [];
+        for (const outfit of result.outfits) {
+          try {
+            const compositeDataUrl = await composeOutfitDataUrl(outfit.slots);
+            proposals.push({ slots: outfit.slots, reason: outfit.reason, compositeDataUrl });
+          } catch (err) {
+            console.warn('一套搭配长图合成失败，已跳过：', err);
+          }
+        }
+
+        if (result.outfits.length > 0 && proposals.length === 0) {
+          setDrawer({
+            ...emptyDrawer,
+            status: 'error',
+            inspiration,
+            error: '长图生成失败，请重试',
+          });
+          return;
+        }
+
+        setDrawer({
+          status: 'ready',
+          inspiration,
+          proposals,
+          missing: proposals.length === 0 ? result.missing : '',
+          error: '',
+        });
+      } catch (err) {
+        setDrawer({
+          ...emptyDrawer,
+          status: 'error',
+          inspiration,
+          error: err instanceof Error ? err.message : '搭配生成失败，请重试',
+        });
+      }
+    },
+    [clothing, drawer.status, isClothingLoading, isSavingProposals, user]
+  );
+
+  /** 长按摇晃后点叉：从方案列表里删掉这一套 */
+  const handleDeleteProposal = (index: number) => {
+    setDrawer((prev) => ({
+      ...prev,
+      proposals: prev.proposals.filter((_, i) => i !== index),
+    }));
+  };
+
+  /** 一键保存：剩余方案逐套上传长图并写入历史搭配记录 */
+  const handleSaveProposals = async () => {
+    if (drawer.status !== 'ready' || drawer.proposals.length === 0 || isSavingProposals) return;
+    if (!user) {
+      setSaveProposalError('登录状态已失效，请重新登录');
+      return;
+    }
+
+    setIsSavingProposals(true);
+    setSaveProposalError('');
+    try {
+      for (const proposal of drawer.proposals) {
+        const compositeImageUrl = await uploadDataUrl(proposal.compositeDataUrl, user.id);
+
+        const newOutfit: Outfit = {
+          id: generateId(),
+          compositeImageUrl,
+          createdAt: new Date().toISOString(),
+        };
+        if (proposal.slots.top) newOutfit.topId = proposal.slots.top.id;
+        if (proposal.slots.bottom) newOutfit.bottomId = proposal.slots.bottom.id;
+        if (proposal.slots.shoe) newOutfit.shoeId = proposal.slots.shoe.id;
+        if (proposal.slots.accessoryUpper) newOutfit.accessoryUpperId = proposal.slots.accessoryUpper.id;
+        if (proposal.slots.accessoryLower) newOutfit.accessoryLowerId = proposal.slots.accessoryLower.id;
+
+        await addOutfit(newOutfit);
+      }
+
+      setDrawer(emptyDrawer);
+    } catch (err) {
+      setSaveProposalError(err instanceof Error ? err.message : '保存失败，请重试');
+    } finally {
+      setIsSavingProposals(false);
+    }
+  };
+
+  const closeDrawer = () => {
+    if (isSavingProposals) return;
+    setDrawer(emptyDrawer);
+    setSaveProposalError('');
+  };
 
   const handleSave = async () => {
     if (!formData.imageUrl || isSaving) return;
@@ -319,6 +474,7 @@ export function InspirationWallPage() {
                     activeColor={activeColor}
                     onRequestDelete={handleRequestDelete}
                     onRequestAnalysis={handleRequestAnalysis}
+                    onGenerate={handleGenerateOutfits}
                   />
                 ))}
               </div>
@@ -333,12 +489,110 @@ export function InspirationWallPage() {
                     activeColor={activeColor}
                     onRequestDelete={handleRequestDelete}
                     onRequestAnalysis={handleRequestAnalysis}
+                    onGenerate={handleGenerateOutfits}
                   />
                 ))}
               </div>
             </div>
           )}
         </>
+      )}
+
+      {/* 「照着搭一套」结果抽屉：横滑轮播，长按摇晃删除，一键保存到工坊 */}
+      {drawer.status !== 'idle' && (
+        <div className="fixed inset-x-0 bottom-20 px-4 z-40">
+          <div className="bg-white rounded-2xl shadow-lg p-4 animate-slide-up">
+            <div className="flex items-center justify-between mb-3">
+              <h4 className="text-sm font-medium text-[#2C2C2C]">
+                {drawer.status === 'generating' ? '正在从衣橱搭配…' : '照着搭一套'}
+              </h4>
+              <button
+                type="button"
+                onClick={closeDrawer}
+                className="w-8 h-8 rounded-full flex items-center justify-center hover:bg-[#F5F0E8]"
+              >
+                <X className="w-4 h-4 text-[#2C2C2C]/60" strokeWidth={1.5} />
+              </button>
+            </div>
+
+            {drawer.status === 'generating' && (
+              <div className="flex flex-col items-center justify-center py-8 gap-3">
+                <Loader2 className="w-6 h-6 text-[#2C2C2C]/30 animate-spin" strokeWidth={1.5} />
+                <p className="text-sm text-[#2C2C2C]/40">
+                  AI 正在翻你的衣橱，挑出贴近这张灵感的组合…
+                </p>
+              </div>
+            )}
+
+            {drawer.status === 'error' && (
+              <div className="py-6 text-center">
+                <p className="text-sm text-[#B4553F] leading-relaxed">{drawer.error}</p>
+                {drawer.inspiration && (
+                  <button
+                    type="button"
+                    onClick={() => void handleGenerateOutfits(drawer.inspiration!)}
+                    className="mt-4 px-5 py-2.5 rounded-full border border-[#2C2C2C]/20 text-sm text-[#2C2C2C]/70 hover:border-[#2C2C2C]/40 transition-colors"
+                  >
+                    重试
+                  </button>
+                )}
+              </div>
+            )}
+
+            {drawer.status === 'empty' && (
+              <div className="py-6 text-center">
+                <p className="text-sm text-[#2C2C2C]/50 leading-relaxed">
+                  先去衣橱添加一些单品，才能照着灵感搭一套
+                </p>
+              </div>
+            )}
+
+            {drawer.status === 'ready' && drawer.proposals.length === 0 && (
+              <div className="py-6 text-center">
+                <p className="text-sm text-[#2C2C2C]/60 leading-relaxed">
+                  {drawer.missing || '衣橱里暂时凑不出贴近这张灵感的组合'}
+                </p>
+                <p className="mt-2 text-xs text-[#2C2C2C]/35">存下这张灵感，等衣橱补齐了再来搭</p>
+              </div>
+            )}
+
+            {drawer.status === 'ready' && drawer.proposals.length > 0 && (
+              <>
+                <div className="flex gap-3 overflow-x-auto pb-1 snap-x">
+                  {drawer.proposals.map((proposal, index) => (
+                    <ProposalCard
+                      key={index}
+                      proposal={proposal}
+                      onDelete={() => handleDeleteProposal(index)}
+                    />
+                  ))}
+                </div>
+
+                {saveProposalError && (
+                  <p className="mt-3 px-4 py-3 rounded-lg bg-[#F5F0E8] text-sm text-[#B4553F] leading-relaxed">
+                    {saveProposalError}
+                  </p>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => void handleSaveProposals()}
+                  disabled={isSavingProposals}
+                  className="w-full mt-3 py-3 bg-[#2C2C2C] text-white rounded-full text-sm font-medium tracking-wide flex items-center justify-center gap-2 disabled:opacity-40 disabled:cursor-not-allowed hover:bg-[#2C2C2C]/90 transition-colors"
+                >
+                  {isSavingProposals ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" strokeWidth={1.5} />
+                      正在保存…
+                    </>
+                  ) : (
+                    `保存到工坊（${drawer.proposals.length} 套）`
+                  )}
+                </button>
+              </>
+            )}
+          </div>
+        </div>
       )}
 
       <Modal isOpen={isModalOpen} onClose={handleClose} title="添加灵感">
@@ -426,6 +680,7 @@ function InspirationCard({
   activeColor,
   onRequestDelete,
   onRequestAnalysis,
+  onGenerate,
 }: {
   item: Inspiration;
   index: number;
@@ -436,11 +691,11 @@ function InspirationCard({
   onRequestDelete: (item: Inspiration) => void;
   /** 翻到背面且缺点评时由卡片调用；返回是否拿到了点评 */
   onRequestAnalysis: (item: Inspiration) => Promise<boolean>;
+  /** 点击「照着搭一套」：从衣橱生成贴近这张灵感的搭配 */
+  onGenerate: (item: Inspiration) => void;
 }) {
   // 点击翻面：正面看图，背面看 AI 点评；再点一下翻回
   const [flipped, setFlipped] = useState(false);
-  // 「照着搭一套」点击后的占位提示（搭配生成本身下一轮上线）
-  const [showComingSoon, setShowComingSoon] = useState(false);
   // 点评懒补齐状态：idle → loading →（失败）failed，本次会话不再重试
   const [analysisState, setAnalysisState] = useState<'idle' | 'loading' | 'failed'>('idle');
 
@@ -483,9 +738,7 @@ function InspirationCard({
   const handleSceneClick = () => {
     // 长按删除抬手后浏览器补发的 click，吞掉，避免顺手翻面
     if (shouldSuppressClick()) return;
-    const next = !flipped;
-    setFlipped(next);
-    if (!next) setShowComingSoon(false);
+    setFlipped((prev) => !prev);
   };
 
   return (
@@ -572,25 +825,79 @@ function InspirationCard({
             </div>
           )}
 
-          {/* 呼吸提示：轻微缩放起伏；点击后暂以占位文案示意（生成功能下一轮上线） */}
+          {/* 呼吸提示：轻微缩放起伏；点击后从衣橱生成贴近这套灵感的搭配 */}
           <div className="pb-3.5 flex justify-center">
-            {showComingSoon ? (
-              <p className="text-xs text-[#2C2C2C]/40">搭配生成 · 下一轮上线</p>
-            ) : (
-              <button
-                type="button"
-                className="breathe-hint text-xs text-[#2C2C2C]/70 tracking-widest py-1"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setShowComingSoon(true);
-                }}
-              >
-                照着搭一套
-              </button>
-            )}
+            <button
+              type="button"
+              className="breathe-hint text-xs text-[#2C2C2C]/70 tracking-widest py-1"
+              onClick={(e) => {
+                e.stopPropagation();
+                onGenerate(item);
+              }}
+            >
+              照着搭一套
+            </button>
           </div>
         </div>
       </div>
+    </div>
+  );
+}
+
+function ProposalCard({
+  proposal,
+  onDelete,
+}: {
+  proposal: ProposalView;
+  onDelete: () => void;
+}) {
+  // 删除模式：长按（或右键）开始摇晃并出现叉；点叉删除，点卡片本体取消
+  const [wobbling, setWobbling] = useState(false);
+  const { longPressProps, shouldSuppressClick } = useLongPress({
+    onTrigger: () => setWobbling(true),
+  });
+
+  return (
+    <div className="w-36 shrink-0 snap-start">
+      <div
+        {...longPressProps}
+        className={`longpress-area relative rounded-xl overflow-hidden bg-[#F5F0E8] ${
+          wobbling ? 'wobble' : ''
+        }`}
+        onClick={() => {
+          // 长按刚触发完的残余 click 吞掉；摇晃中点击本体 = 取消删除
+          if (shouldSuppressClick()) return;
+          if (wobbling) setWobbling(false);
+        }}
+      >
+        <img
+          src={proposal.compositeDataUrl}
+          alt="搭配方案"
+          draggable={false}
+          className="w-full aspect-[3/4] object-cover"
+        />
+        {wobbling && (
+          <button
+            type="button"
+            aria-label="删除这套搭配"
+            className="absolute top-2 right-2 w-7 h-7 rounded-full bg-black/50 flex items-center justify-center"
+            onClick={(e) => {
+              e.stopPropagation();
+              onDelete();
+            }}
+          >
+            <X className="w-4 h-4 text-white" strokeWidth={2} />
+          </button>
+        )}
+      </div>
+      {proposal.reason && (
+        <p
+          className="mt-1.5 text-xs text-[#2C2C2C]/60 leading-relaxed line-clamp-2"
+          title={proposal.reason}
+        >
+          {proposal.reason}
+        </p>
+      )}
     </div>
   );
 }

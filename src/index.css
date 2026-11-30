@@ -99,9 +99,31 @@
   animation: breathe 2.6s ease-in-out infinite;
 }
 
+/* 搭配方案卡删除模式：长按后左右轻晃 + 右上角出现叉 */
+@keyframes wobble {
+  0%,
+  100% {
+    transform: rotate(0deg);
+  }
+  25% {
+    transform: rotate(-2.5deg);
+  }
+  75% {
+    transform: rotate(2.5deg);
+  }
+}
+
+.wobble {
+  animation: wobble 0.35s ease-in-out infinite;
+}
+
 /* 尊重系统「减弱动态效果」设置：呼吸停止、翻转瞬时完成 */
 @media (prefers-reduced-motion: reduce) {
   .breathe-hint {
+    animation: none;
+  }
+
+  .wobble {
     animation: none;
   }
 

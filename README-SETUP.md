@@ -175,21 +175,24 @@ AI 功能有**两个**，共用同一个 DeepSeek Key 和「每账号每日 50 �
    ```bash
    npx supabase functions deploy classify-clothing
    npx supabase functions deploy extract-palette
+   npx supabase functions deploy propose-outfit
    ```
 
-   然后回到 Supabase 控制台 → **SQL Editor**，把 `supabase/schema.sql` **全文重跑一遍**（脚本可重复执行，本次新增的是 `ai_usage` 计数表和 inspirations 的 `palette` 列，原有数据不受影响）。
+   然后回到 Supabase 控制台 → **SQL Editor**，把 `supabase/schema.sql` **全文重跑一遍**（脚本可重复执行，本次新增的是 `ai_usage` 计数表和 inspirations 的 `palette`/`analysis` 列、clothing 的 `attributes` 列，原有数据不受影响）。
 
 **验证（录入）**：`npm run dev` 打开本地 → 登录 → 衣橱添加单品 → 传一张衣服照片 → 分类按钮区域出现「AI 识别中…」，两三秒后变成「AI 已识别，点击可修改」，且分类已预选。
 
 **验证（色条）**：灵感墙存一张穿搭参考图 → 保存后卡片底部出现一条色卡，色段宽度与图中颜色占比大致对应；搜颜色词（如「黑」「粉」）或点色点能筛出卡片。**注意**：一张卡没有色条不算失败（AI 层静默降级到纯算法，或该图取色为空）——排查见下面第三条。
 
+**验证（翻面与搭配）**：灵感墙点一下卡片翻到背面 → 显示一段 AI 穿搭点评（没有点评会先「生成中…」，失败显示色板速览兜底）→ 点背面的「照着搭一套」→ 底部弹出 1~3 套组合的横滑轮播（长按可删掉不想要的，剩下的点「保存到工坊」进历史搭配）。衣橱为空时提示先去添加单品。
+
 如果一直停在「识别中」或没出现任何标记（静默回退了手动），到浏览器控制台看 warning 日志，或检查：
 
-- `npx supabase functions list` 里有没有 `classify-clothing` 和 `extract-palette`；
+- `npx supabase functions list` 里有没有 `classify-clothing`、`extract-palette` 和 `propose-outfit`；
 - secrets 是否 set 成功（命令会有输出）；
 - schema.sql 是否执行过（报错会提示 `ai_usage` 或 `palette` 列不存在）。
 
-**成本护栏**（已内建，不用配置）：两个函数都校验登录态、只处理调用者自己 Storage 目录下的图片、每账号每天合计最多 50 次。想调整上限，改函数顶部 `supabase/functions/*/index.ts` 的 `DAILY_LIMIT` 后重新 deploy 即可。
+**成本护栏**（已内建，不用配置）：三个函数都校验登录态、只处理调用者自己 Storage 目录下的图片、每账号每天合计最多 50 次。想调整上限，改函数顶部 `supabase/functions/*/index.ts` 的 `DAILY_LIMIT` 后重新 deploy 即可。
 
 ---
 
@@ -406,7 +409,9 @@ src/
 │   ├── supabase.ts            Supabase 客户端
 │   ├── imageStorage.ts        图片压缩、上传、删除
 │   ├── classifyClothing.ts    AI 识别调用（3.6 节，失败静默回退手动）
-│   ├── palette.ts             混合取色（AI 色名 × 像素佐证，失败静默回退纯算法）
+│   ├── palette.ts             混合取色 + 穿搭点评（AI 色名 × 像素佐证，失败静默回退纯算法）
+│   ├── proposeOutfit.ts       照着搭一套：候选筛选 + AI 组套 + 双重白名单校验
+│   ├── composeOutfit.ts       搭配长图 canvas 合成（工坊与灵感墙共用）
 │   ├── migrateLocalData.ts    旧本地数据迁移
 │   ├── authErrors.ts          报错信息中文化
 │   └── id.ts                  记录 id 生成
