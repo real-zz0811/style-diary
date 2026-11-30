@@ -5,6 +5,7 @@ import { useAuth } from '../contexts/AuthContext';
 import type {
   AccessoryPosition,
   Clothing,
+  ClothingAttributes,
   ClothingCategory,
   Inspiration,
   Outfit,
@@ -172,6 +173,11 @@ const mapClothingRow = (row: CloudRow): Clothing => {
     item.accessoryPosition = row.accessory_position as AccessoryPosition;
   }
 
+  // AI 扩展属性（jsonb，前后端字段名一致）；老数据没有，由衣橱页懒补齐
+  if (row.attributes && typeof row.attributes === 'object') {
+    item.attributes = row.attributes as ClothingAttributes;
+  }
+
   return item;
 };
 
@@ -182,6 +188,7 @@ const mapClothingToRow = (item: Clothing, userId: string): CloudRow => ({
   category: item.category,
   accessory_position:
     item.category === 'accessory' ? item.accessoryPosition ?? 'upper' : null,
+  attributes: item.attributes ?? null,
   image_url: item.imageUrl,
   created_at: item.createdAt,
 });
@@ -227,6 +234,11 @@ const mapInspirationRow = (row: CloudRow): Inspiration => {
     item.palette = row.palette as PaletteColor[];
   }
 
+  // AI 穿搭点评（与取色同一次调用产出）；老数据没有，翻转时懒补齐
+  if (typeof row.analysis === 'string' && row.analysis !== '') {
+    item.analysis = row.analysis;
+  }
+
   return item;
 };
 
@@ -236,6 +248,7 @@ const mapInspirationToRow = (item: Inspiration, userId: string): CloudRow => ({
   image_url: item.imageUrl,
   note: item.note,
   palette: item.palette ?? null,
+  analysis: item.analysis ?? null,
   created_at: item.createdAt,
 });
 

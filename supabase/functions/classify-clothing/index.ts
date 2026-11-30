@@ -2,7 +2,9 @@
 // STYLE DIARY · Edge Function：AI 辅助录入（classify-clothing）
 //
 // 作用：接收一张已上传到 Storage 的单品图片公开网址，
-//       调用 DeepSeek 视觉模型，返回分类 / 配饰位置 / 建议名称。
+//       调用 DeepSeek 视觉模型，返回分类 / 配饰位置 / 建议名称，
+//       以及可选扩展属性（主色 / 版型 / 面料 / 风格，白名单校验）。
+//       同一次调用多榨几个字段，为「照着搭一套」攒匹配数据，不加成本。
 //
 // 为什么需要这一层：视觉模型的 API Key 必须留在服务端。
 // 前端环境变量是公开的，直接放前端等于把钱包挂在门口。
@@ -39,7 +41,21 @@ interface ClassifyResult {
   category: 'top' | 'bottom' | 'shoe' | 'accessory';
   accessoryPosition: 'upper' | 'lower' | null;
   name: string;
+  /**
+   * 以下为可选扩展属性（判断不清时为 null / 空数组，不硬猜）：
+   * 存入 clothing.attributes，是后续「照着搭一套」匹配的数据地基。
+   */
+  color: string | null;
+  fit: string | null;
+  fabric: string | null;
+  style: string[];
 }
+
+/** 可选属性的候选白名单：模型答表外值一律按 null 处理（宁缺勿错） */
+const VALID_COLORS = ['黑', '白', '灰', '米', '驼', '棕', '红', '粉', '黄', '绿', '蓝', '紫'];
+const VALID_FITS = ['修身', '宽松', 'oversize', '直筒', '阔腿', '紧身', '常规'];
+const VALID_FABRICS = ['针织', '梭织', '牛仔', '皮革', '毛呢', '雪纺', '缎面', '棉', '麻', '涤纶'];
+const VALID_STYLES = ['通勤', '休闲', '运动', '复古', '甜美', '街头', '极简', '优雅', '度假', '学院'];
 
 const json = (status: number, body: Record<string, unknown>) =>
   new Response(JSON.stringify(body), {
@@ -162,8 +178,14 @@ Deno.serve(async (req) => {
                   '',
                   'name 用不超过 10 个字的简短中文名描述这件单品（如「白色圆领T恤」「黑色托特包」），不要加引号和标点。',
                   '',
+                  '再补充几个可选属性——看不清或判断没有把握就输出 null / 空数组，不要硬猜：',
+                  '- color：这件单品的主色，只能从这 12 个里选：黑、白、灰、米、驼、棕、红、粉、黄、绿、蓝、紫',
+                  '- fit：版型剪裁，只能从这些里选：修身、宽松、oversize、直筒、阔腿、紧身、常规',
+                  '- fabric：面料大类，只能从这些里选：针织、梭织、牛仔、皮革、毛呢、雪纺、缎面、棉、麻、涤纶',
+                  '- style：风格标签，最多 2 个，只能从这些里选：通勤、休闲、运动、复古、甜美、街头、极简、优雅、度假、学院',
+                  '',
                   '只输出 JSON，格式：',
-                  '{"category":"top|bottom|shoe|accessory","accessoryPosition":"upper|lower 或 null","name":"单品名"}',
+                  '{"category":"top|bottom|shoe|accessory","accessoryPosition":"upper|lower 或 null","name":"单品名","color":"色名 或 null","fit":"版型 或 null","fabric":"面料 或 null","style":["风格"]}',
                   '非配饰时 accessoryPosition 必须是 null。',
                 ].join('\n'),
               },
@@ -233,5 +255,16 @@ function parseModelOutput(content: string): ClassifyResult {
   const name =
     typeof parsed.name === 'string' && parsed.name.trim() !== '' ? parsed.name.trim() : '';
 
-  return { category, accessoryPosition, name };
+  // 可选属性走白名单：表外值一律丢弃（宁缺勿错）。
+  // 这些字段失败不影响主体识别——分类/名称才是录入的必需要素。
+  const color = VALID_COLORS.includes(parsed.color as string) ? (parsed.color as string) : null;
+  const fit = VALID_FITS.includes(parsed.fit as string) ? (parsed.fit as string) : null;
+  const fabric = VALID_FABRICS.includes(parsed.fabric as string) ? (parsed.fabric as string) : null;
+  const style = Array.isArray(parsed.style)
+    ? parsed.style
+        .filter((s): s is string => typeof s === 'string' && VALID_STYLES.includes(s))
+        .slice(0, 2)
+    : [];
+
+  return { category, accessoryPosition, name, color, fit, fabric, style };
 }

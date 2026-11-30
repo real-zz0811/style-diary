@@ -383,13 +383,23 @@ export async function extractPalette(imageUrl: string): Promise<PaletteColor[] |
 
 /* ---------------- AI 色名路径（v3 混合架构） ---------------- */
 
-/** 请 AI 判断穿搭主色名；任何失败返回空数组（静默，由调用方回退启发式） */
-async function requestOutfitColorNames(imageUrl: string): Promise<{ name: ColorName; weight: number }[]> {
+/** 一次 AI 调用的两份产出：穿搭主色名 + 穿搭点评 */
+interface OutfitAiResult {
+  colors: { name: ColorName; weight: number }[];
+  /** 30~80 字点评；模型没给或没有可识别穿搭时为空串 */
+  analysis: string;
+}
+
+/**
+ * 请 AI 判断穿搭主色名并顺带写点评（同一次调用，双份产出不加成本）；
+ * 任何失败返回 null（静默，由调用方回退启发式 / 兜底文案）
+ */
+async function requestOutfitAnalysis(imageUrl: string): Promise<OutfitAiResult | null> {
   try {
-    const invokePromise = supabase.functions.invoke<{ colors?: { name: string; weight: number }[] }>(
-      'extract-palette',
-      { body: { imageUrl } }
-    );
+    const invokePromise = supabase.functions.invoke<{
+      colors?: { name: string; weight: number }[];
+      analysis?: string;
+    }>('extract-palette', { body: { imageUrl } });
 
     // functions.invoke 没有超时参数，用 Promise.race 兜底
     const timeoutPromise = new Promise<null>((resolve) => {
@@ -397,21 +407,26 @@ async function requestOutfitColorNames(imageUrl: string): Promise<{ name: ColorN
     });
 
     const response = await Promise.race([invokePromise, timeoutPromise]);
-    if (!response) return []; // 前端等待超时
+    if (!response) return null; // 前端等待超时
 
     const { data, error } = response;
     if (error || !data || !Array.isArray(data.colors)) {
       console.warn('AI 主色识别未成功（已回退启发式取色）：', error?.message ?? '返回数据无效');
-      return [];
+      return null;
     }
 
-    return data.colors.filter(
+    const colors = data.colors.filter(
       (c): c is { name: ColorName; weight: number } =>
         typeof c?.name === 'string' && (colorChipOrder as readonly string[]).includes(c.name)
     );
+
+    return {
+      colors,
+      analysis: typeof data.analysis === 'string' ? data.analysis.trim().slice(0, 120) : '',
+    };
   } catch (err) {
     console.warn('AI 主色请求异常（已回退启发式取色）：', err);
-    return [];
+    return null;
   }
 }
 
@@ -495,19 +510,41 @@ async function mapAiNamesToPixels(
 }
 
 /**
- * 灵感图取色总入口（v3 混合架构）：
- *   1. 先问 AI「这套穿搭的主色是哪几个」（语义判断，分得清衣服和街道）；
+ * 灵感图分析总入口（v3 混合架构，一次 AI 调用双份产出）：
+ *   1. 先问 AI「这套穿搭的主色是哪几个 + 一段点评」（语义判断 + 文案）；
  *   2. AI 的每个色名回到 canvas 像素里做佐证，算出真实 hex 和占比；
- *   3. AI 不可用 / 超时 / 限额满 / 解析失败 / 佐证不通过 —— 一律静默
- *      回退 v2.1 启发式，取色功能永远在线。
+ *   3. AI 不可用 / 超时 / 限额满 / 解析失败 / 佐证不通过 —— 色板一律静默
+ *      回退 v2.1 启发式，取色功能永远在线；点评无算法兜底，失败就是
+ *      null，由界面显示兜底文案（降级要有可见信号）。
  */
-export async function getPalette(imageUrl: string): Promise<PaletteColor[] | null> {
-  const aiColors = await requestOutfitColorNames(imageUrl);
+export interface PaletteAnalysis {
+  /** 主色板；null = 连启发式都失败了（极少数情况），界面不显示色条 */
+  palette: PaletteColor[] | null;
+  /** AI 穿搭点评；null = AI 这次没给（界面走兜底文案） */
+  analysis: string | null;
+}
 
-  if (aiColors.length > 0) {
-    const mapped = await mapAiNamesToPixels(imageUrl, aiColors);
-    if (mapped) return mapped;
+export async function getPaletteWithAnalysis(imageUrl: string): Promise<PaletteAnalysis> {
+  const ai = await requestOutfitAnalysis(imageUrl);
+
+  let palette: PaletteColor[] | null = null;
+  if (ai && ai.colors.length > 0) {
+    palette = await mapAiNamesToPixels(imageUrl, ai.colors);
+  }
+  if (!palette) {
+    palette = await extractPalette(imageUrl);
   }
 
-  return extractPalette(imageUrl);
+  // 点评只认 AI 的产出（算法写不出「优雅而利落」）；空串视为没给
+  const analysis = ai && ai.analysis !== '' ? ai.analysis : null;
+
+  return { palette, analysis };
+}
+
+/**
+ * 只取色板的兼容入口（懒补齐等旧调用方）：
+ * 内部同样会拿到点评，但不返回——需要点评请用 getPaletteWithAnalysis。
+ */
+export async function getPalette(imageUrl: string): Promise<PaletteColor[] | null> {
+  return (await getPaletteWithAnalysis(imageUrl)).palette;
 }

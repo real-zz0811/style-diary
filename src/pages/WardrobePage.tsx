@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Loader2, Plus, Palette, Sparkles, Search, X } from 'lucide-react';
 import { Modal } from '../components/Modal';
 import { ImageUpload } from '../components/ImageUpload';
@@ -12,7 +12,7 @@ import {
   clothingCategoryOrder,
   getClothingLabel,
 } from '../constants/categories';
-import type { AccessoryPosition, Clothing, ClothingCategory, Outfit } from '../types';
+import type { AccessoryPosition, Clothing, ClothingAttributes, ClothingCategory, Outfit } from '../types';
 
 const accessoryPositionOrder: AccessoryPosition[] = ['upper', 'lower'];
 
@@ -21,10 +21,12 @@ const createEmptyForm = () => ({
   name: '',
   category: 'top' as ClothingCategory,
   accessoryPosition: 'upper' as AccessoryPosition,
+  // AI 识别的扩展属性（主色/版型/面料/风格）：用户不可编辑，保存时随记录落库
+  aiAttributes: null as ClothingAttributes | null,
 });
 
 export function WardrobePage() {
-  const { items: clothing, isLoading, error, add, remove } = useClothingCloud();
+  const { items: clothing, isLoading, error, add, remove, update } = useClothingCloud();
   const { items: outfits } = useOutfitsCloud();
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [formData, setFormData] = useState(createEmptyForm);
@@ -34,6 +36,8 @@ export function WardrobePage() {
   const [aiStatus, setAiStatus] = useState<'idle' | 'classifying' | 'done'>('idle');
   // 识别结果令牌：图片被换掉 / 弹窗被关掉后，过期结果不再回填表单
   const classifyTokenRef = useRef(0);
+  // 老单品懒补齐的去重记录：每件每个会话只试一次，避免失败循环
+  const attributesBackfillTriedRef = useRef<Set<string>>(new Set());
 
   // 搜索：名称 / 分类 / 佩戴位置命中即召回；同时借道召回含命中单品的搭配长图
   const [searchText, setSearchText] = useState('');
@@ -51,7 +55,7 @@ export function WardrobePage() {
    * 识别失败则静默回退纯手动——AI 是加速器，不是必经环节。
    */
   const handleImageChange = (url: string) => {
-    setFormData((prev) => ({ ...prev, imageUrl: url }));
+    setFormData((prev) => ({ ...prev, imageUrl: url, aiAttributes: null }));
     classifyTokenRef.current++; // 上一张图片的识别结果（若在途）就此作废
 
     if (!url) {
@@ -74,9 +78,45 @@ export function WardrobePage() {
         accessoryPosition: suggestion.accessoryPosition ?? prev.accessoryPosition,
         // 名称只在用户还没填时才预填，不覆盖已输入的内容
         name: prev.name.trim() === '' ? suggestion.name : prev.name,
+        aiAttributes: suggestion.attributes ?? null,
       }));
     });
   };
+
+  /**
+   * 老单品懒补齐：扩展属性上线前的单品没有 attributes 字段。
+   * 每件复用一次 AI 录入识别（同一次调用顺带产出属性），算出即写回云端。
+   * 每件每个会话只试一次；失败静默，下次进页面还有机会。
+   * 小并发（每批 3 件）：一件一次调用，避免瞬时打满每日限额。
+   */
+  useEffect(() => {
+    if (isLoading) return;
+
+    const pending = clothing.filter(
+      (item) => !item.attributes && !attributesBackfillTriedRef.current.has(item.id)
+    );
+    if (pending.length === 0) return;
+
+    // 先全部标记「已试」，避免 items 更新触发 effect 时重复入队
+    for (const item of pending) {
+      attributesBackfillTriedRef.current.add(item.id);
+    }
+
+    const queue = [...pending];
+    const runBackfill = async () => {
+      while (queue.length > 0) {
+        const batch = queue.splice(0, 3);
+        await Promise.all(
+          batch.map((item) =>
+            classifyClothing(item.imageUrl).then((suggestion) => {
+              if (suggestion?.attributes) void update(item.id, { attributes: suggestion.attributes });
+            })
+          )
+        );
+      }
+    };
+    void runBackfill();
+  }, [clothing, isLoading, update]);
 
   const resetForm = () => {
     classifyTokenRef.current++;
@@ -98,6 +138,12 @@ export function WardrobePage() {
 
     if (formData.category === 'accessory') {
       newItem.accessoryPosition = formData.accessoryPosition;
+    }
+
+    // AI 扩展属性（主色/版型/面料/风格）随录入落库；
+    // 属性描述的是衣物本身，与用户最终选的分类并不冲突，直接保存
+    if (formData.aiAttributes) {
+      newItem.attributes = formData.aiAttributes;
     }
 
     setIsSaving(true);

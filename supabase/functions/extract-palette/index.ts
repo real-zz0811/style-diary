@@ -2,7 +2,9 @@
 // STYLE DIARY · Edge Function：灵感图主色提取（extract-palette）
 //
 // 作用：接收一张已上传到 Storage 的灵感图公开网址，
-//       调用 DeepSeek 视觉模型，判断「这套穿搭」的主色名。
+//       调用 DeepSeek 视觉模型，判断「这套穿搭」的主色名，
+//       并顺带写一段穿搭点评（analysis）。
+//       一次调用双份产出：色名给像素佐证用，点评存库供灵感卡翻转展示。
 //
 // 为什么需要 AI：判断「哪些颜色属于穿搭本体、哪些属于街道背景」
 // 是语义任务，纯颜色聚类算法分不开相近的颜色（实测：黑白穿搭图
@@ -40,6 +42,13 @@ const CORS_HEADERS = {
 interface OutfitColorSuggestion {
   name: string;
   weight: number;
+}
+
+/** 模型一次输出的两份结果：色名清单 + 穿搭点评 */
+interface PaletteModelOutput {
+  colors: OutfitColorSuggestion[];
+  /** 30~80 字穿搭点评；没有可识别穿搭或模型没给时为空串 */
+  analysis: string;
 }
 
 const json = (status: number, body: Record<string, unknown>) =>
@@ -123,7 +132,7 @@ Deno.serve(async (req) => {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), MODEL_TIMEOUT_MS);
 
-  let colors: OutfitColorSuggestion[];
+  let modelOutput: PaletteModelOutput;
   try {
     const response = await fetch(DEEPSEEK_API_URL, {
       method: 'POST',
@@ -149,15 +158,21 @@ Deno.serve(async (req) => {
                   '（衣服、鞋、包、帽子、首饰等），忽略街道、天空、建筑、车辆、',
                   '行人、文字和水印等一切背景。',
                   '',
-                  '如果图里没有可识别的穿搭（如纯风景/纯物体），输出 {"colors":[]}。',
+                  '如果图里没有可识别的穿搭（如纯风景/纯物体），输出 {"colors":[],"analysis":""}。',
                   '',
                   '列出这套穿搭的主色，最多 4 个，按视觉占比从大到小排列。',
                   '',
                   '颜色名只能从以下 12 个里选（用字面值）：',
                   '黑、白、灰、米、驼、棕、红、粉、黄、绿、蓝、紫',
                   '',
+                  '再写一段 30~80 字的中文点评（analysis），分析这套穿搭好在哪。',
+                  '自由发挥，不要套模板：有的穿搭值得讲廓形与比例（如上紧下松、上短下长），',
+                  '有的值得讲配色逻辑，有的值得讲氛围、场景或人设——你自己判断哪个角度',
+                  '最言之有物就讲哪个，一段之内也允许组合多个角度。',
+                  '口吻像时尚编辑的短评：具体、克制、有画面感，不用感叹号，不喊口号。',
+                  '',
                   '只输出 JSON，格式：',
-                  '{"colors":[{"name":"黑","weight":8}]}',
+                  '{"colors":[{"name":"黑","weight":8}],"analysis":"点评文字"}',
                   'weight 是 1~10 的整数，表示该颜色在穿搭中的大致占比，越大越多。',
                 ].join('\n'),
               },
@@ -182,10 +197,10 @@ Deno.serve(async (req) => {
     const parsed = parseModelOutput(content);
     if (!parsed) {
       // 解析失败明确报错，让前端回退启发式取色，而不是给出错误建议
-      console.warn('模型输出无法解析为有效主色：', content.slice(0, 200));
+      console.warn('模型输出无法解析为有效结果：', content.slice(0, 200));
       return json(502, { error: '识别结果无效' });
     }
-    colors = parsed;
+    modelOutput = parsed;
   } catch (err) {
     if (err instanceof DOMException && err.name === 'AbortError') {
       return json(504, { error: '识别超时' });
@@ -196,11 +211,11 @@ Deno.serve(async (req) => {
     clearTimeout(timer);
   }
 
-  return json(200, { colors });
+  return json(200, { colors: modelOutput.colors, analysis: modelOutput.analysis });
 });
 
-/** 解析模型输出；色名白名单过滤 + 权重归一 + 去重 + 最多 4 色 */
-function parseModelOutput(content: string): OutfitColorSuggestion[] | null {
+/** 解析模型输出；色名白名单过滤 + 权重归一 + 去重 + 最多 4 色；点评截断防失控 */
+function parseModelOutput(content: string): PaletteModelOutput | null {
   const cleaned = content.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '');
   const match = cleaned.match(/\{[\s\S]*\}/);
   if (!match) return null;
@@ -227,5 +242,8 @@ function parseModelOutput(content: string): OutfitColorSuggestion[] | null {
     if (result.length >= MAX_COLORS) break;
   }
 
-  return result;
+  // 点评：字符串才收，去首尾空白，超长截断（防模型偶尔话痨把卡片撑爆）
+  const rawAnalysis = typeof parsed.analysis === 'string' ? parsed.analysis.trim() : '';
+
+  return { colors: result, analysis: rawAnalysis.slice(0, 120) };
 }

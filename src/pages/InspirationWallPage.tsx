@@ -5,7 +5,7 @@ import { ImageUpload } from '../components/ImageUpload';
 import { useInspirationsCloud } from '../hooks/useCloudData';
 import { useLongPress } from '../hooks/useLongPress';
 import { generateId } from '../lib/id';
-import { colorChipHex, colorChipOrder, getPalette } from '../lib/palette';
+import { colorChipHex, colorChipOrder, getPaletteWithAnalysis } from '../lib/palette';
 import type { Inspiration, PaletteColor } from '../types';
 
 export function InspirationWallPage() {
@@ -63,8 +63,14 @@ export function InspirationWallPage() {
         const batch = queue.splice(0, 3);
         await Promise.all(
           batch.map((item) =>
-            getPalette(item.imageUrl).then((palette) => {
-              if (palette) void update(item.id, { palette });
+            // 同一次调用双份产出：补色板时顺带把点评也补上（都是老数据缺的）
+            getPaletteWithAnalysis(item.imageUrl).then(({ palette, analysis }) => {
+              if (palette || analysis) {
+                void update(item.id, {
+                  ...(palette ? { palette } : {}),
+                  ...(analysis ? { analysis } : {}),
+                });
+              }
             })
           )
         );
@@ -79,9 +85,10 @@ export function InspirationWallPage() {
     setIsSaving(true);
     setSaveError('');
     try {
-      // 保存前提取主色调（混合架构：AI 出色名 → 像素佐证出色值）。
-      // 提取失败静默入库（不带色板）—— 列表渲染后懒补齐还有机会补上。
-      const palette = await getPalette(formData.imageUrl);
+      // 保存前提取主色调 + AI 点评（一次调用双份产出）。
+      // 色板提取失败静默入库（不带色板）—— 列表渲染后懒补齐还有机会补上；
+      // 点评失败同样静默（界面显示时走兜底文案，降级有可见信号）。
+      const { palette, analysis } = await getPaletteWithAnalysis(formData.imageUrl);
 
       const newItem: Inspiration = {
         id: generateId(),
@@ -89,6 +96,7 @@ export function InspirationWallPage() {
         note: formData.note.trim(),
         createdAt: new Date().toISOString(),
         ...(palette ? { palette } : {}),
+        ...(analysis ? { analysis } : {}),
       };
 
       // 先确认写入云端成功，再收起弹窗

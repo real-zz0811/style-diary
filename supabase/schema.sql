@@ -20,6 +20,10 @@ create table if not exists public.clothing (
   name               text not null,
   category           text not null check (category in ('top', 'bottom', 'shoe', 'accessory')),
   accessory_position text check (accessory_position in ('upper', 'lower')),
+  -- AI 录入时同次调用识别的扩展属性 {color,fit,fabric,styles}（白名单校验）。
+  -- 「照着搭一套」按颜色/版型/风格匹配衣橱的数据地基。老数据为 null，
+  -- 由衣橱页懒补齐回填。
+  attributes         jsonb,
   image_url          text not null,
   created_at         timestamptz not null default now()
 );
@@ -52,12 +56,19 @@ create table if not exists public.inspirations (
   -- 主色调色板（[{hex,name,ratio}]）：前端 canvas 从图片像素提取后写入，
   -- 用于卡片底部色条展示与颜色搜索。老数据为 null，由前端懒补齐回填。
   palette    jsonb,
+  -- AI 穿搭点评（30~80 字，与取色同一次调用产出）：
+  -- 灵感卡翻转背面的分析文案。老数据为 null，翻转时懒补齐回填。
+  analysis   text,
   created_at timestamptz not null default now()
 );
 
 -- 老库迁移：已有表补加色板列（幂等，可安全重复执行）。
 -- 重新执行本文件时新库走 create table、老库走这一行，两边结构一致。
 alter table public.inspirations add column if not exists palette jsonb;
+
+-- 老库迁移：补加 AI 点评列与单品扩展属性列（幂等，可安全重复执行）。
+alter table public.inspirations add column if not exists analysis text;
+alter table public.clothing add column if not exists attributes jsonb;
 
 
 -- ------------------------------------------------------------
