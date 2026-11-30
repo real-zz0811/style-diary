@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Loader2, Plus, Palette, Sparkles, Search, X } from 'lucide-react';
+import { Loader2, Images, Plus, Palette, Sparkles, Search, X } from 'lucide-react';
 import { Modal } from '../components/Modal';
 import { ImageUpload } from '../components/ImageUpload';
+import { BatchImportModal } from '../components/BatchImportModal';
 import { useClothingCloud, useOutfitsCloud } from '../hooks/useCloudData';
 import { useLongPress } from '../hooks/useLongPress';
 import { generateId } from '../lib/id';
@@ -29,6 +30,8 @@ export function WardrobePage() {
   const { items: clothing, isLoading, error, add, remove, update } = useClothingCloud();
   const { items: outfits } = useOutfitsCloud();
   const [isModalOpen, setIsModalOpen] = useState(false);
+  // 批量导入弹窗（条件挂载：只在打开期间存在，平时不占请求）
+  const [isBatchOpen, setIsBatchOpen] = useState(false);
   const [formData, setFormData] = useState(createEmptyForm);
   const [uploadError, setUploadError] = useState('');
   const [isSaving, setIsSaving] = useState(false);
@@ -237,12 +240,25 @@ export function WardrobePage() {
         <div>
           <h2 className="font-serif text-2xl text-[#2C2C2C]">我的衣橱</h2>
         </div>
-        <button
-          onClick={() => setIsModalOpen(true)}
-          className="w-10 h-10 rounded-full bg-[#2C2C2C] flex items-center justify-center hover:bg-[#2C2C2C]/90 transition-colors"
-        >
-          <Plus className="w-5 h-5 text-white" strokeWidth={1.5} />
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            onClick={() => setIsBatchOpen(true)}
+            title="批量导入"
+            aria-label="批量导入"
+            className="h-10 px-4 rounded-full bg-[#2C2C2C] flex items-center gap-1.5 hover:bg-[#2C2C2C]/90 transition-colors"
+          >
+            <Images className="w-4 h-4 text-white" strokeWidth={1.5} />
+            <span className="text-sm text-white font-medium">批量</span>
+          </button>
+          <button
+            onClick={() => setIsModalOpen(true)}
+            aria-label="添加单品"
+            title="添加单品"
+            className="w-10 h-10 rounded-full bg-[#2C2C2C] flex items-center justify-center hover:bg-[#2C2C2C]/90 transition-colors"
+          >
+            <Plus className="w-5 h-5 text-white" strokeWidth={1.5} />
+          </button>
+        </div>
       </div>
 
       {isLoading ? (
@@ -383,6 +399,14 @@ export function WardrobePage() {
             onClick={(e) => e.stopPropagation()}
           />
         </div>
+      )}
+
+      {isBatchOpen && (
+        <BatchImportModal
+          isOpen
+          onClose={() => setIsBatchOpen(false)}
+          onAdd={add}
+        />
       )}
 
       <Modal isOpen={isModalOpen} onClose={handleClose} title="添加单品">
